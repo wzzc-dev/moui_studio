@@ -1,6 +1,7 @@
 import {
   "wzzc-dev/moui",
   "wzzc-dev/moui/core",
+  "wzzc-dev/moui_richtext/code_editor",
   "wzzc-dev/moui/geometry",
   "wzzc-dev/moui/text",
   "wzzc-dev/moui_studio/domain/ir",

@@ -71,9 +71,20 @@ pub const RIGHTBAR_MIN_WIDTH : Double = 200.0
 pub const RIGHTBAR_MAX_WIDTH : Double = 560.0
 
 ///|
-/// 列间 sash（可拖拽分隔区）的命中区宽度：VS Code 口径——比发丝线宽，
-/// 鼠标抓得住；视觉上是一条略亮于两侧面板的竖带（见 `v_sash`）。
-pub const SASH_WIDTH : Double = 4.0
+/// 列间 sash（可拖拽分隔区）的命中区宽度：**岛屿式布局**下它同时是两块
+/// 岛之间的**间隙**——窗口底色从这条缝里透出来，sash 自身不再画底色
+/// （见 `v_sash`）。10pt = 两侧各让 5pt 呼吸位，同时保留足够的拖拽命中宽。
+pub const SASH_WIDTH : Double = 10.0
+
+///|
+/// 岛屿圆角半径：左栏 / 中心工作区 / 右栏三块内容岛的外轮廓圆角
+/// （配合 `rounded_clip` 裁出岛形）。
+pub const ISLAND_RADIUS : Double = 12.0
+
+///|
+/// 岛屿与顶栏/状态栏之间的纵向呼吸位（上下各让这么多，由容器居中自然
+/// 产生——见 `shell_view` 的 lower_row 装配）。
+pub const ISLAND_GAP : Double = 6.0
 
 // ============================================================================
 // 基础件

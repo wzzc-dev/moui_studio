@@ -3,14 +3,23 @@ package "wzzc-dev/moui_studio/plugins/code"
 
 import {
   "wzzc-dev/moui/core",
+  "wzzc-dev/moui_richtext/code_editor",
   "wzzc-dev/moui_studio/domain/ir",
   "wzzc-dev/moui_studio/domain/studio_lang",
 }
 
 // Values
+pub const CODE_OCCURRENCE_CAP : Int32 = 200
+
 pub fn apply_completion(String, Int32, String) -> (String, Int32)
 
+pub fn apply_completion_item(String, Int32, @code_editor.CodeCompletionItem) -> (String, Int32)
+
+pub fn code_autoclose_transform(String, Int32, @core.TextRange?, String) -> (String, Int32, @core.TextRange?)?
+
 pub fn code_ui_feature() -> @core.Feature[CodeUiState, CodeUiMsg]
+
+pub fn completion_items_for(@studio_lang.Language, Array[@ir.Control], String, String) -> Array[@code_editor.CodeCompletionItem]
 
 pub fn completions_for(@studio_lang.Language, Array[@ir.Control], String, String) -> Array[String]
 
@@ -20,32 +29,79 @@ pub fn dsl_indent_for_newline(@studio_lang.Language, String, Int32) -> String
 
 pub fn file_tab_label(String) -> String
 
+pub fn find_next_index(Int32, Int32) -> Int32
+
+pub fn find_prev_index(Int32, Int32) -> Int32
+
+pub fn find_scroll_y(Int32, Double, Double, Double) -> Double
+
+pub fn find_seed_from_selection(String, @core.TextRange?) -> String
+
+pub fn is_code_word_char(Char) -> Bool
+
+pub fn mbt_definition_line(String, Int32) -> Int32
+
+pub fn mbt_is_definition_line(String, String) -> Bool
+
+pub fn mbt_reference_lines(String, Int32, cap? : Int32) -> Array[Int32]
+
 pub fn mono_code_font() -> @core.FontSpec
 
+pub fn replace_range(String, Int32, Int32, String) -> String
+
 pub fn split_line_texts(String) -> Array[String]
+
+pub fn toggle_line_comment(String, Int32, @core.TextRange?) -> (String, Int32, @core.TextRange?)
 
 pub fn update_code_ui(CodeUiState, CodeUiMsg) -> (CodeUiState, @core.Effect[CodeUiMsg])
 
 pub fn word_at_caret(String, Int32) -> (String, Int32)
 
+pub fn word_occurrence_ranges(String, Int32, cap? : Int32) -> Array[@core.TextRange]
+
 // Errors
 
 // Types and methods
+pub(all) struct CodeEditorHighlight {
+  start : Int32
+  end : Int32
+  kind : CodeHighlightKind
+}
+
+pub(all) enum CodeHighlightKind {
+  HkBracket
+  HkOccurrence
+}
+
 pub(all) enum CodeUiMsg {
   CaretMoved(Int32, @core.TextRange?)
   Scrolled(Double)
   DismissCompletion
-  SetCompletions(Array[String])
+  SetCompletions(Array[@code_editor.CodeCompletionItem])
+  CompletionMove(Int32)
   ApplyCompletion(Int32)
   GoToLine(Int32, Double)
+  FindOpened(String)
+  FindClosed
+  FindQuerySet(String)
+  FindReplaceSet(String)
+  FindReplaceRow(Bool)
+  FindCurrentSet(Int32)
+  FindSelection(Int32, Int32, Double)
 }
 
 pub(all) struct CodeUiState {
   mut caret : Int32
   mut selection : @core.TextRange?
   mut scroll : @core.Point
-  mut completions : Array[String]
+  mut completions : Array[@code_editor.CodeCompletionItem]
   mut completion_open : Bool
+  mut completion_selected : Int32
+  mut find_open : Bool
+  mut find_replace_open : Bool
+  mut find_query : String
+  mut find_replace : String
+  mut find_current : Int32
 }
 pub fn CodeUiState::new() -> Self
 

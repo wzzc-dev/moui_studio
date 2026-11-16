@@ -99,7 +99,8 @@ fn right_panel_span_of(model : Model, width : Double) -> (Double, Double) {
 ///|
 /// 右栏顶边（顶栏 + 发丝线之下）。
 fn right_panel_top() -> Double {
-  @chrome.TOPBAR_HEIGHT + 1.0
+  @chrome.TOPBAR_HEIGHT + 1.0 + @chrome.ISLAND_GAP
+  // 岛屿式布局：右栏岛与顶栏之间有 ISLAND_GAP 的呼吸缝
 }
 
 ///|

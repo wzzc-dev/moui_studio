@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "wzzc-dev/moui_studio/domain/explain"
+
+import {
+  "wzzc-dev/moui_studio/domain/ir",
+}
+
+// Values
+pub fn explain_handler(@ir.StudioProgram, @ir.Handler, ExplainLang) -> String
+
+// Errors
+
+// Types and methods
+pub(all) enum ExplainLang {
+  Zh
+  En
+}
+
+// Type aliases
+
+// Traits

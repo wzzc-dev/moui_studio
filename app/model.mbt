@@ -254,8 +254,8 @@ pub(all) enum SideTarget {
 /// 设计稿里它只是个高亮切换，没有行为；这里给它真语义——决定「发送」
 /// 走哪条既有通道，所以四个模式都不引入新的执行路径：
 /// - 修改/生成 → GenerateProposal（生成是「以空程序为基」的修改）
-/// - 解释      → ExplainHandler（本地确定性讲解，native 可走真实模型）
-/// - 修复      → RestoreCodeDraft（把代码草稿重置回 IR 的规范渲染）
+/// - 解释      → ExplainHandler（本地确定性讲解，不依赖模型凭据）
+/// - 修复      → RepairProposal（草稿 + 诊断 → 可审查修复提案，同一校验链）
 /// 类型本体随 S4b AI 视图迁入 plugins/ai/ai_state.mbt（含 Eq）；app 保留别名。
 pub type ComposerMode = @ai.ComposerMode
 
@@ -654,6 +654,8 @@ pub(all) struct Model {
   // 运行与回执在服务层；结果面板挂 BtSearch 页签）。
   search_hits : Array[SearchHit]
   search_busy : Bool
+  /// .md 文件预览态（H7）：resource 在表里 = 该文档当前渲染预览。
+  markdown_preview : Array[String]
   // 构建服务(M0-7):最近一次构建报告(诊断汇进 Problems)与进行中标记。
   // 待执行请求已改事件驱动(M1):过门即发 EvBuildSubmit,不再存 pending_build。
   last_build : @build.BuildReport?
@@ -757,6 +759,11 @@ pub(all) enum Msg {
   // 运行 / 回执 / 命中跳转（SearchRun/SearchFinished/SearchHitClicked）住壳。
   SearchRun
   SearchFinished(@services.ServiceTaskResult[Array[SearchHit]])
+  /// 全部替换（H6）：运行替换任务（已打开文件跳过）；回执进通知。
+  ReplaceAllRun
+  SearchReplaceFinished(@services.ServiceTaskResult[SearchReplaceOutcome])
+  /// .md 文件编辑/预览切换（H7）：rel 在表里 = 预览态。
+  ToggleMarkdownPreview(String)
   SearchHitClicked(String)
   CodeProjectSaved(@services.ServiceTaskResult[Unit]) // 代码工程骨架落盘回执（M6①）
   SetMode(Mode)
@@ -805,8 +812,24 @@ pub(all) enum Msg {
   // 代码情报：触发/应用补全/跳到声明需读 code_draft/program 计算，仍住壳；
   // 候选回写与弹层开合走 CodeUiOp。
   TriggerCompletion
-  ApplyCompletion(String)
+  /// 键盘采纳（Enter/Tab）：采纳当前选中的补全项。
+  CompletionAcceptSelected
+  /// 弹层点击采纳：按 label 找回补全项。
+  CompletionAcceptLabel(String)
   JumpToDeclaration
+  // 文件内查找/替换（H2）：开合/导航/替换需要读 code_draft 现算命中集，
+  // 住壳；查询/替换草稿与游标是纯界面态，走 CodeUiOp 进切片。
+  FindOpen
+  FindClose
+  FindNext
+  FindPrev
+  FindQueryChanged(String)
+  FindReplaceChanged(String)
+  FindToggleReplaceRow
+  FindReplaceCurrent
+  FindReplaceAll
+  /// 行注释切换（⌘/，H4）：选区跨多行时整组切换。
+  ToggleLineComment
   CodeUiOp(@code.CodeUiMsg)
   // 破坏性操作确认流：请求 / 接受（续行原消息）/ 取消
   RequestConfirm(ConfirmKind)
@@ -822,7 +845,9 @@ pub(all) enum Msg {
   ChatSubmit
   RealChatFinished(Result[String, String])
   ExplainHandler
-  RealExplanationFinished(Result[String, String])
+  /// 修复模式提交（草稿 + 语法诊断 → 可审查提案）；回执复用
+  /// RealGenerationFinished 的校验落卡链。
+  RepairProposal
   LanguageLoaded(String)
   EditBlock(String)
   CommitBlock
@@ -1414,6 +1439,7 @@ pub fn initial_model(
     ui_dark: true,
     breakpoints: [],
     search_hits: [],
+    markdown_preview: [],
     search_busy: false,
     last_build: None,
     build_busy: false,

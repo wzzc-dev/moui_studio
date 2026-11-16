@@ -35,6 +35,11 @@ pub(all) enum ProjectMsg {
   FileRenameDraft(String) // 改名草稿（仅在改名输入打开时接受）
   FileRenameDismiss // 关闭改名输入行
   SetSearchQuery(String) // 全文搜索查询草稿（运行/回执在服务层）
+  // 搜索选项（H6）：大小写敏感 / 受限正则 / 整词开关 + 替换草稿。
+  SetSearchMatchCase(Bool)
+  SetSearchUseRegex(Bool)
+  SetSearchWholeWord(Bool)
+  SetSearchReplace(String)
   ToggleTreeCreate(String) // 结构树「新建」分组菜单开合（同组再点收起）
   SetTreeQuery(String) // 结构树搜索查询
   ToggleTreeGroup(String) // 结构树分组折叠翻转
@@ -63,6 +68,10 @@ pub fn ProjectState::new() -> ProjectState {
     tree_collapsed: [],
     tree_create_group: "",
     search_query: "",
+    search_match_case: false,
+    search_use_regex: false,
+    search_whole_word: false,
+    search_replace: "",
   }
 }
 
@@ -202,6 +211,11 @@ pub fn update_project(
     FileRenameDismiss =>
       ({ ..state, file_rename_open: None, file_name_draft: "", }, none)
     SetSearchQuery(value) => ({ ..state, search_query: value, }, none)
+    // 搜索选项（H6）：纯开关 + 替换草稿（运行/回执在服务层）。
+    SetSearchMatchCase(value) => ({ ..state, search_match_case: value, }, none)
+    SetSearchUseRegex(value) => ({ ..state, search_use_regex: value, }, none)
+    SetSearchWholeWord(value) => ({ ..state, search_whole_word: value, }, none)
+    SetSearchReplace(value) => ({ ..state, search_replace: value, }, none)
     ToggleTreeCreate(group) =>
       (
         {

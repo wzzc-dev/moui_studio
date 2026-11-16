@@ -49,7 +49,10 @@ fn composer_run(model : Model) -> (Model, @moui.Effect[Msg]) {
       let (next, _) = targeted
       (next, @moui.Effect::dispatch(emit => emit(ExplainHandler)))
     }
-    ComposeRepair => update_pure(with_prompt, RestoreCodeDraft)
+    // 修复 = 草稿 + 语法诊断走提案校验链（可审查 diff 卡，采纳/拒绝由人
+    // 决定）——不再是「把草稿打回 IR 渲染」的丢改动伪修复。
+    // 程序级臂 RepairProposal 里做凭据检查：无 key 时如实给接通引导。
+    ComposeRepair => update_pure(with_prompt, RepairProposal)
     // 纯聊天（G1）：真实 provider 带多轮历史；回复以 markdown 消息卡进转录
     ComposeChat =>
       (with_prompt, @moui.Effect::dispatch(emit => emit(ChatSubmit)))
@@ -788,37 +791,8 @@ fn update_ai_msgs(model : Model, msg : Msg) -> (Model, @moui.Effect[Msg])? {
           )
       }
     }
-    RealExplanationFinished(result) =>
-      match result {
-        Ok(explanation) => {
-          let titled = text(translator(model), "app.ai.card.explain")
-          let settled = settle_streaming_card(
-            { ..model, ai_busy: false, },
-            titled,
-            explanation,
-          )
-          Some(
-            (
-              { ..settled, explanation, ai_streaming: false, },
-              @moui.Effect::none(),
-            ),
-          )
-        }
-        Err(message) => {
-          let titled = text(translator(model), "app.ai.card.explain")
-          let settled = settle_streaming_card(
-            { ..model, ai_busy: false, },
-            titled,
-            message,
-          )
-          Some(
-            (
-              { ..settled, explanation: message, ai_streaming: false, },
-              @moui.Effect::none(),
-            ),
-          )
-        }
-      }
+    // （RealExplanationFinished 已随「解释=本地确定性讲解」删除：
+    // 讲解不经网络，ExplainHandler 臂就地落结算卡。）
     // provider endpoint/model/key 与显隐已迁 AiUiOp（S4d 状态切片）。
     // 墙钟刷新：纯状态转移（订阅只在 AI 模式活跃，见 run_subscription）
     ClockUpdated(clock) => Some(({ ..model, clock, }, @moui.Effect::none()))

@@ -76,4 +76,9 @@ pub(all) struct ProjectState {
   mut tree_create_group : String
   /// G4 全文搜索查询草稿（命中集/忙碌标记是服务态，仍住壳）。
   mut search_query : String
+  /// 搜索选项（H6）：大小写敏感 / 受限正则 / 整词 + 替换草稿。
+  mut search_match_case : Bool
+  mut search_use_regex : Bool
+  mut search_whole_word : Bool
+  mut search_replace : String
 }

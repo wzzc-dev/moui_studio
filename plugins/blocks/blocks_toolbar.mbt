@@ -58,90 +58,103 @@ pub fn[Msg] blocks_canvas_toolbar(
   let zoom_label = t.translate("app.blocks.canvas.zoom_readout", values=[
     ("percent", percent.to_string()),
   ])
-  let cells : Array[@moui.View[Msg]] = [
-    // 撤销/重做：复用全局 Undo/Redo（顶栏已有同款钮）。灰度**不**作假：
-    // 顶栏那两个钮也不反映可用性，本工具条与它同口径——撤销栈满/空由
-    // update 自己兜（越界操作是 no-op），不在视图层再判一次。
-    (p.icon_button)(
-      ChevronLeft,
-      t.translate("app.blocks.canvas.undo"),
-      false,
-      p.on_undo,
-    ),
-    (p.icon_button)(
-      ChevronRight,
-      t.translate("app.blocks.canvas.redo"),
-      false,
-      p.on_redo,
-    ),
-    // **竖线必须显式给轴**：`@chrome.hairline()` 是 `divider()` 的默认
-    // `Horizontal`，放进 row 里会量到整行宽并盖住后面的兄弟（`chrome.mbt`
-    // 自己写明了这个陷阱，2026-09-27 面板消失事故的根因）。工具条的
-    // 撤销/重做与缩放组之间要的是**短竖分隔线**。
-    @views.divider(axis=Vertical, color=@chrome.ide_border()),
-    (p.icon_button)(
-      Minus,
-      t.translate("app.blocks.canvas.zoom_out"),
-      p.zoom_at_min,
-      p.on_zoom_out,
-    ),
-    // 缩放读数：本身也是「重置为 100%」的按钮（Figma 的百分比读数是可点的）
-    @views.container(
-      @views.center(
-        @views.text(
-          zoom_label,
-          theme=@chrome.studio_theme(),
-          role=Caption,
+  // **紧凑档**：默认双窗格分割下积木窗格可以窄到 ~290pt，而全量工具条
+  // （撤销/重做 + 分隔线 + 缩放组 + fit + 网格 + 新事件头）自然宽 ~380pt，
+  // 装不下就会把尾部的新事件头 chip 挤出窗格右缘（岛屿式布局的圆角裁剪
+  // 把这个既有的溢出暴露成了可见缺陷）。紧凑档收起撤销/重做（顶栏有同款）
+  // ——缩放组 + fit + 网格 + 新事件头 ~275pt，最窄窗格也装得下。
+  let compact = width < 400.0
+  let leading : Array[@moui.View[Msg]] = if compact {
+    []
+  } else {
+    [
+      // 撤销/重做：复用全局 Undo/Redo（顶栏已有同款钮）。灰度**不**作假：
+      // 顶栏那两个钮也不反映可用性，本工具条与它同口径——撤销栈满/空由
+      // update 自己兜（越界操作是 no-op），不在视图层再判一次。
+      (p.icon_button)(
+        ChevronLeft,
+        t.translate("app.blocks.canvas.undo"),
+        false,
+        p.on_undo,
+      ),
+      (p.icon_button)(
+        ChevronRight,
+        t.translate("app.blocks.canvas.redo"),
+        false,
+        p.on_redo,
+      ),
+      // 适应屏幕：内容包围盒 ÷ 视口的整倍适配（Scratch/Figma 的 fit）
+      (p.icon_button)(
+        Focus,
+        t.translate("app.blocks.canvas.zoom_fit"),
+        false,
+        p.on_zoom_fit,
+      ),
+      // **竖线必须显式给轴**：`@chrome.hairline()` 是 `divider()` 的默认
+      // `Horizontal`，放进 row 里会量到整行宽并盖住后面的兄弟（`chrome.mbt`
+      // 自己写明了这个陷阱，2026-09-27 面板消失事故的根因）。工具条的
+      // 撤销/重做与缩放组之间要的是**短竖分隔线**。
+      @views.divider(axis=Vertical, color=@chrome.ide_border()),
+    ]
+  }
+  let cells : Array[@moui.View[Msg]] = leading +
+    [
+      (p.icon_button)(
+        Minus,
+        t.translate("app.blocks.canvas.zoom_out"),
+        p.zoom_at_min,
+        p.on_zoom_out,
+      ),
+      // 缩放读数：本身也是「重置为 100%」的按钮（Figma 的百分比读数是可点的）
+      @views.container(
+        @views.center(
+          @views.text(
+            zoom_label,
+            theme=@chrome.studio_theme(),
+            role=Caption,
+            width=BLOCKS_ZOOM_READOUT_WIDTH,
+            height=16.0,
+            align=TextCenter,
+          ).foreground(
+            if p.zoom == 1.0 {
+              @chrome.ide_text_muted()
+            } else {
+              @chrome.ide_accent()
+            },
+          ),
           width=BLOCKS_ZOOM_READOUT_WIDTH,
-          height=16.0,
-          align=TextCenter,
-        ).foreground(
-          if p.zoom == 1.0 {
-            @chrome.ide_text_muted()
-          } else {
-            @chrome.ide_accent()
-          },
+          height=24.0,
         ),
+        background=@chrome.ide_panel_alt(),
+        corner_radius=4.0,
         width=BLOCKS_ZOOM_READOUT_WIDTH,
         height=24.0,
+        padding=0.0,
+      )
+      .on_tap(p.on_zoom_reset)
+      .accessibility_label(t.translate("app.blocks.canvas.zoom_reset")),
+      (p.icon_button)(
+        Plus,
+        t.translate("app.blocks.canvas.zoom_in"),
+        p.zoom_at_max,
+        p.on_zoom_in,
       ),
-      background=@chrome.ide_panel_alt(),
-      corner_radius=4.0,
-      width=BLOCKS_ZOOM_READOUT_WIDTH,
-      height=24.0,
-      padding=0.0,
-    )
-    .on_tap(p.on_zoom_reset)
-    .accessibility_label(t.translate("app.blocks.canvas.zoom_reset")),
-    (p.icon_button)(
-      Plus,
-      t.translate("app.blocks.canvas.zoom_in"),
-      p.zoom_at_max,
-      p.on_zoom_in,
-    ),
-    // 适应屏幕：内容包围盒 ÷ 视口的整倍适配（Scratch/Figma 的 fit）
-    (p.icon_button)(
-      Focus,
-      t.translate("app.blocks.canvas.zoom_fit"),
-      false,
-      p.on_zoom_fit,
-    ),
-    // 网格开关：选中态用 ide_selection（本壳其余开关同口径）
-    (p.icon_button)(
-      Eye,
-      t.translate("app.blocks.canvas.grid"),
-      p.grid,
-      p.on_toggle_grid,
-    ),
-    @views.spacer(min_length=6.0, weight=1.0),
-    // 新事件头：复用既有创建入口（与左栏 hat 行的「⚡ 启动」同语义）
-    @chrome.text_chip(
-      t.translate("app.blocks.canvas.new_script"),
-      p.on_new_script,
-      120.0,
-      p.has_start_handler,
-    ),
-  ]
+      // 网格开关：选中态用 ide_selection（本壳其余开关同口径）
+      (p.icon_button)(
+        Eye,
+        t.translate("app.blocks.canvas.grid"),
+        p.grid,
+        p.on_toggle_grid,
+      ),
+      @views.spacer(min_length=6.0, weight=1.0),
+      // 新事件头：复用既有创建入口（与左栏 hat 行的「⚡ 启动」同语义）
+      @chrome.text_chip(
+        t.translate("app.blocks.canvas.new_script"),
+        p.on_new_script,
+        120.0,
+        p.has_start_handler,
+      ),
+    ]
   @views.container(
     @chrome.fill_row(cells, width, 4.0, Center),
     background=@chrome.ide_panel(),

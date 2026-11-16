@@ -682,7 +682,7 @@ fn field_label(
   width : Double,
 ) -> @moui.View[Msg] {
   @views.text(
-    text(t, key),
+    @chrome.fit_label(text(t, key), (width - 16.0).max(60.0)),
     theme=@chrome.studio_theme(),
     width=(width - 16.0).max(60.0),
     height=16.0,

@@ -39,9 +39,16 @@ pub fn code_workspace(
   let spans = ir_line_spans(model)
   // 高度预算：头 30 + 说明条 30 + 脚注 36 + 补全占位 1 + **底栏页签带 26**
   //（中心列的下缘与收起底栏的页签头相接——实测这 26pt 会被底栏盖住，
-  // 脚注整行「消失」，切换芯片也随之不可见）,错误条可见时再 +24。
+  // 脚注整行「消失」，切换芯片也随之不可见）,错误条可见时再 +24,
+  // 查找条可见时再 +（34 + 替换行 34）。
   let error_reserve = if model.code_error == "" { 0.0 } else { 24.0 }
-  let chrome = 123.0 + error_reserve
+  let replace_row_h = if model.code_ui.find_replace_open { 34.0 } else { 0.0 }
+  let find_reserve = if model.code_ui.find_open {
+    34.0 + replace_row_h
+  } else {
+    0.0
+  }
+  let chrome = 123.0 + error_reserve + find_reserve
   let code_height = (height - chrome).max(120.0)
   let editor_width = (width - 2.0 - CODE_GUTTER_WIDTH - IR_RAIL_WIDTH).max(80.0)
   @views.container(
@@ -49,6 +56,7 @@ pub fn code_workspace(
       [
         head,
         code_error_bar(model, t, width),
+        find_bar(model, t, width),
         // 行号槽 | 编辑面 | IR 竖尺 并排：三者同高，滚动同步由
         // `EditorScrolled` 单向汇聚到 model 再各自回填 offset。
         @views.row(
@@ -237,11 +245,23 @@ fn code_editor_surface(
     on_selection_change=Some((caret, selection) => {
       CodeUiOp(@code.CaretMoved(caret, selection))
     }),
-    input_transform=Some((source, caret, _selection, inserted) => {
+    input_transform=Some((source, caret, selection, inserted) => {
       if inserted == "\n" {
         code_newline_transform(model, source, caret)
       } else {
-        None
+        // 括号/引号自动闭合、选区包裹、闭括号跳过（H4）
+        match
+          @code.code_autoclose_transform(source, caret, selection, inserted) {
+          Some((text, next_caret, next_selection)) =>
+            Some(
+              @moui_richtext.RichTextInputTransform::new(
+                text~,
+                caret=next_caret,
+                selection=next_selection,
+              ),
+            )
+          None => None
+        }
       }
     }),
     accepts_tab_input=false,
@@ -267,10 +287,42 @@ fn code_document(
   let keywords = @studio_lang.keywords_for(model.language.dsl_language())
   let builtins = builtin_words(model.language.dsl_language())
   let diagnostics = model.code_diagnostics
+  // 括号对高亮（H4）：光标处的括号与其配对括号（同色 accent 底）。
+  // 词出现高亮（H5）：光标停在词上（且无选区）时，整词出现的所有位置。
+  let caret = model.code_ui.caret
+  let bracket_marks : Array[Int32] = match
+    @code_editor.code_bracket_match(source, caret) {
+    Some(matched) => [matched.open, matched.close]
+    None => []
+  }
+  let occurrences : Array[@core.TextRange] = if model.code_ui.selection
+    is Some(_) {
+    []
+  } else {
+    @code.word_occurrence_ranges(source, caret)
+  }
+  let marks : Array[@code.CodeEditorHighlight] = []
+  for offset in bracket_marks {
+    marks.push({ start: offset, end: offset + 1, kind: HkBracket, })
+  }
+  for range in occurrences {
+    marks.push({ start: range.start, end: range.end, kind: HkOccurrence, })
+  }
+  // 当前行整行高亮（H5）：caret 所在行（0 基行号 = caret 前的换行数）。
+  let active_line : Int32 = {
+    let mut count = 0
+    for c in source[:caret.clamp(min=0, max=source.length())].to_owned() {
+      if c == '\n' {
+        count = count + 1
+      }
+    }
+    count
+  }
   let blocks : Array[@moui_richtext.RichTextBlock] = []
   let chars = source.to_array()
   let mut line_start = 0
   let mut index = 0
+  let mut line_index = 0
   while index < chars.length() {
     if chars[index] == '\n' {
       blocks.push(
@@ -283,9 +335,12 @@ fn code_document(
           builtins~,
           diagnostics~,
           font~,
+          marks~,
+          active=line_index == active_line,
         ),
       )
       line_start = index + 1
+      line_index = line_index + 1
     }
     index = index + 1
   }
@@ -299,6 +354,8 @@ fn code_document(
       builtins~,
       diagnostics~,
       font~,
+      marks~,
+      active=line_index == active_line,
     ),
   )
   @moui_richtext.RichTextDocument::new(blocks~)
@@ -316,6 +373,8 @@ fn code_line_block(
   diagnostics~ : Array[@code_editor.CodeDiagnostic],
   font~ : @text.FontSpec,
   moonbit~ : Bool = false,
+  marks~ : Array[@code.CodeEditorHighlight] = [],
+  active~ : Bool = false,
 ) -> @moui_richtext.RichTextBlock {
   let runs : Array[@moui_richtext.RichTextRun] = []
   let tokens : Array[RangedToken] = if moonbit {
@@ -333,6 +392,20 @@ fn code_line_block(
       .any(diagnostic => {
         diagnostic.range.start < end && start < diagnostic.range.end
       })
+    // run 底色优先级：诊断红底 > 括号对 accent > 词出现蓝底
+    //（错误必须压过导航性高亮）。
+    let mut mark_tint : @graphics.Color? = None
+    for mark in marks {
+      if start < mark.end && mark.start < end {
+        mark_tint = Some(
+          match mark.kind {
+            HkBracket => @chrome.ide_selection()
+            HkOccurrence => @chrome.code_occurrence_tint()
+          },
+        )
+        break
+      }
+    }
     runs.push(
       @moui_richtext.RichTextRun::new(
         text=token.text,
@@ -340,12 +413,66 @@ fn code_line_block(
         color=Some(code_token_color(token.kind)),
         background=if flagged {
           Some(@graphics.Brush::solid(@chrome.code_error_line_tint()))
+        } else if mark_tint is Some(tint) {
+          Some(@graphics.Brush::solid(tint))
         } else {
           None
         },
         source_range=Some({ start, end, }),
       ),
     )
+  }
+  // 缩进参考线（H5 v1）：首 token 若全为前导空白，按 2 列一个缩进单元
+  // 切分、奇数单元上极淡底色——run 管线画不出竖线，块状明暗是当前
+  // 架构下的近似（Tab 按 1 列计，宽度差异可接受）。
+  if runs.length() > 0 {
+    let first = runs[0]
+    let text = first.text
+    let mut all_ws = text.length() > 0
+    for c in text {
+      if c != ' ' && c != '\t' {
+        all_ws = false
+        break
+      }
+    }
+    if all_ws && text.length() >= 2 {
+      let guide_runs : Array[@moui_richtext.RichTextRun] = []
+      let mut offset = 0
+      let mut unit = 0
+      while offset < text.length() {
+        let end = (offset + 2).min(text.length())
+        let piece = text[offset:end].to_owned()
+        let piece_start = line_start + offset
+        guide_runs.push(
+          @moui_richtext.RichTextRun::new(
+            text=piece,
+            font=Some(font),
+            color=Some(
+              if tokens.length() > 0 {
+                code_token_color(tokens[0].kind)
+              } else {
+                @chrome.code_plain_color()
+              },
+            ),
+            background=if unit % 2 == 1 {
+              Some(@graphics.Brush::solid(@chrome.code_indent_guide_tint()))
+            } else {
+              None
+            },
+            source_range=Some({
+              start: piece_start,
+              end: piece_start + piece.length(),
+            }),
+          ),
+        )
+        offset = end
+        unit = unit + 1
+      }
+      runs[0] = guide_runs[0]
+      for k in 1..<guide_runs.length() {
+        runs.insert(k, guide_runs[k])
+      }
+    }
   }
   if runs.is_empty() {
     runs.push(
@@ -356,9 +483,15 @@ fn code_line_block(
       ),
     )
   }
+  // 当前行整行高亮（H5）：块级背景（run 底色只盖到词面，块级才盖整行）。
   @moui_richtext.RichTextBlock::new(
     runs~,
     font=Some(font),
+    background=if active {
+      Some(@graphics.Brush::solid(@chrome.code_current_line_tint()))
+    } else {
+      None
+    },
     source_range=Some({ start: line_start, end: source_end, }),
     content_range=Some({ start: line_start, end: content_end, }),
     line_height=Some(CODE_LINE_HEIGHT),
@@ -870,29 +1003,71 @@ fn completion_popup(model : Model, width : Double) -> @moui.View[Msg] {
     return @views.text("", width=1.0, height=1.0)
   }
   let chips : Array[@moui.View[Msg]] = []
-  for word in model.code_ui.completions {
-    let chip_width = (@chrome.text_estimate_width(word) + 12.0).max(28.0)
+  for index, item in model.code_ui.completions {
+    let selected = index == model.code_ui.completion_selected
+    let label_w = (@chrome.text_estimate_width(item.label) + 12.0).max(28.0)
+    // 说明列（内建 kind / 控件 / 变量）：宽裕时才显示——窄栏优先保词面。
+    let detail_w = if item.detail != "" && width > 460.0 {
+      (@chrome.text_estimate_width(item.detail) + 8.0).max(28.0)
+    } else {
+      0.0
+    }
+    let chip_width = label_w + detail_w
+    let label_cell = @views.container(
+      @views.center(
+        @views.text(
+          item.label,
+          theme=@chrome.studio_theme(),
+          role=Mono,
+          width=(label_w - 4.0).max(20.0),
+          height=16.0,
+        ).foreground(
+          if selected {
+            @chrome.ide_accent()
+          } else {
+            @chrome.ide_text()
+          },
+        ),
+        width=label_w,
+        height=20.0,
+      ),
+      background=if selected {
+        @chrome.ide_selection()
+      } else {
+        @chrome.ide_accent_soft()
+      },
+      corner_radius=4.0,
+      width=label_w,
+      height=22.0,
+      padding=0.0,
+    )
+    let cells : Array[@moui.View[Msg]] = if detail_w > 0.0 {
+      [
+        label_cell,
+        @views.text(
+          @chrome.fit_label(item.detail, detail_w),
+          theme=@chrome.studio_theme(),
+          role=Caption,
+          width=detail_w,
+          height=16.0,
+          align=TextStart,
+        ).foreground(@chrome.ide_text_faint()),
+      ]
+    } else {
+      [label_cell]
+    }
     chips.push(
       @views.container(
-        @views.center(
-          @views.text(
-            word,
-            theme=@chrome.studio_theme(),
-            role=Mono,
-            width=(chip_width - 4.0).max(20.0),
-            height=16.0,
-          ).foreground(@chrome.ide_text()),
+        @views.row(cells, spacing=4.0, align=Center).frame(
           width=chip_width,
           height=20.0,
         ),
-        background=@chrome.ide_accent_soft(),
-        corner_radius=4.0,
         width=chip_width,
         height=22.0,
         padding=0.0,
       )
-      .accessibility_label(word)
-      .on_tap(ApplyCompletion(word)),
+      .accessibility_label(item.label)
+      .on_tap(CompletionAcceptLabel(item.label)),
     )
   }
   @views.container(
@@ -962,26 +1137,42 @@ fn file_editor_frame(
   height : Double,
   markdown~ : Bool,
 ) -> @moui.View[Msg] {
+  let t = translator(model)
   // **滚动方案(实测反馈:受控滚动不滚、无滚动条)**:受控编辑器的
   // visible_scroll_y 需要外部驱动,滚轮路径不可靠——改为**外层
   // scroll_view 承担滚动**(滚轮/滚动条都走它,与块画布同一机制),
   // 行号槽与编辑器放进同一行,一起滚;编辑器按**内容全高**渲染
   // (不传 viewport/overscan,不做窗口化)。
+  let dirty = buffer.is_dirty()
+  let viewport = (height - 26.0 - 8.0).max(120.0)
   let content_height = (buffer.draft.split("\n").count().to_double() *
   CODE_LINE_HEIGHT +
-  60.0).max((height - 26.0 - 8.0).max(120.0))
+  60.0).max(viewport)
   let editor_width = (width - 48.0).max(80.0)
+  // 错误概览标尺（H10）的诊断行：仅非 markdown 文本文件（编译报告按
+  // 路径后缀对齐；脏草稿不标注——诚实优于误导）。
+  let file_diag_lines = if markdown {
+    []
+  } else {
+    file_diagnostic_lines(model, doc.resource, dirty)
+  }
+  // 编辑/预览双模式（H7）：仅 .md 文档提供；预览 = momark 阅读级渲染
+  // （markdown_viewer），编辑态不变。
+  let previewing = markdown && model.markdown_preview.contains(doc.resource)
+  let body = if markdown {
+    if previewing {
+      markdown_preview_view(buffer.draft, editor_width, viewport)
+    } else {
+      markdown_file_body(buffer, host, editor_width, content_height)
+    }
+  } else {
+    text_file_body(file_diag_lines, buffer, host, editor_width, content_height)
+  }
   let body_height = if markdown {
     markdown_file_body_height(buffer~, editor_width, content_height)
   } else {
     content_height
   }
-  let body = if markdown {
-    markdown_file_body(buffer, host, editor_width, content_height)
-  } else {
-    text_file_body(buffer, host, editor_width, content_height)
-  }
-  let dirty = buffer.is_dirty()
   let header = @views.container(
     @views.row(
       [
@@ -994,15 +1185,52 @@ fn file_editor_frame(
           align=TextStart,
         ).foreground(@chrome.ide_text()),
         @views.spacer(min_length=6.0, weight=1.0),
+        // 编辑/预览切换（H7）：仅 .md 文档出现——能力缺席不留空钮
+        if markdown {
+          @views.container(
+            @views.center(
+              @views.text(
+                if previewing {
+                  text(t, "app.md.edit")
+                } else {
+                  text(t, "app.md.preview")
+                },
+                theme=@chrome.studio_theme(),
+                role=Caption,
+                width=32.0,
+                height=14.0,
+              ).foreground(
+                if previewing {
+                  @chrome.ide_accent()
+                } else {
+                  @chrome.ide_text()
+                },
+              ),
+              width=44.0,
+              height=22.0,
+            ),
+            background=if previewing {
+              @chrome.ide_selection()
+            } else {
+              @chrome.ide_panel_alt()
+            },
+            corner_radius=4.0,
+            width=44.0,
+            height=22.0,
+            padding=0.0,
+          ).on_tap(ToggleMarkdownPreview(doc.resource))
+        } else {
+          @views.empty()
+        },
         foot_chip(
-          "保存",
-          @chrome.text_estimate_width("保存") + 24.0,
-          dirty,
+          text(t, "app.file.save"),
+          @chrome.text_estimate_width(text(t, "app.file.save")) + 24.0,
+          dirty && !previewing,
           host.save,
         ),
         foot_chip(
-          "保存全部",
-          @chrome.text_estimate_width("保存全部") + 24.0,
+          text(t, "app.file.save.all"),
+          @chrome.text_estimate_width(text(t, "app.file.save.all")) + 24.0,
           model.workbench.docs.any_file_dirty(),
           SaveAllFiles,
         ),
@@ -1015,21 +1243,82 @@ fn file_editor_frame(
     height=26.0,
     padding=0.0,
   )
+  // 错误概览标尺（H10）：全文件的诊断行**压缩**进固定窄列——不随内容
+  // 滚动，长文件不滚动也能看到错误分布（gutter 红点随内容滚走就看不见）。
+  // 仅非 markdown 文本文件（预览态没有「行」概念）。
+  let overview = if markdown {
+    @views.empty()
+  } else {
+    diagnostic_overview_ruler(
+      file_diag_lines,
+      buffer.draft.split("\n").count(),
+      viewport,
+    )
+  }
+  let scroll_body = @views.scroll_view(
+    @views.row([body], spacing=0.0, align=Start).frame(
+      width=(width - 30.0).max(80.0),
+      height=body_height,
+    ),
+    width=(width - 8.0).max(80.0),
+    height=viewport,
+    shows_indicator=true,
+  )
   @views.column(
     [
       header,
-      @views.scroll_view(
-        @views.row([body], spacing=0.0, align=Start).frame(
-          width=(width - 30.0).max(80.0),
-          height=body_height,
-        ),
-        width=(width - 8.0).max(80.0),
-        height=(height - 26.0 - 8.0).max(120.0),
-        shows_indicator=true,
+      @views.row([scroll_body, overview], spacing=2.0, align=Start).frame(
+        width~,
+        height=viewport,
       ),
     ],
     spacing=0.0,
   ).frame(width~, height~)
+}
+
+///|
+/// 错误概览标尺（H10）：视口压缩成 4pt 槽位列，每个槽映射一段行区间，
+/// 区间内有诊断行即红色——长文件不滚动也能看到错误的分布与密度。
+fn diagnostic_overview_ruler(
+  diagnostic_lines : Array[Int32],
+  total_lines : Int32,
+  height : Double,
+) -> @moui.View[Msg] {
+  let slot_h = 4.0
+  let slot_count = (height / slot_h).max(1.0).min(200.0).to_int()
+  let per = (total_lines.to_double() / slot_count.to_double()).max(1.0)
+  let slots : Array[@moui.View[Msg]] = []
+  for slot in 0..<slot_count {
+    let lo = slot.to_double() * per + 1.0
+    let hi = (slot + 1).to_double() * per
+    let mut hit = false
+    for line in diagnostic_lines {
+      if line.to_double() >= lo && line.to_double() <= hi {
+        hit = true
+        break
+      }
+    }
+    slots.push(
+      @views.container(
+        @views.text("", width=1.0, height=1.0),
+        background=if hit {
+          @chrome.ide_danger()
+        } else {
+          @chrome.ide_border_soft()
+        },
+        width=6.0,
+        height=(slot_h - 1.0).max(2.0),
+        padding=0.0,
+      ),
+    )
+  }
+  @views.container(
+    @views.column(slots, spacing=0.0).frame(width=8.0, height~),
+    background=@chrome.ide_panel(),
+    width=8.0,
+    height~,
+    padding=0.0,
+  )
 }
 
 ///|
@@ -1076,7 +1365,9 @@ fn markdown_file_body(
 
 ///|
 /// 文本编辑面：行号槽 + mono 受控编辑器（MoonBit 词法着色）。
+/// 行号槽带**真编译诊断标记**（P1-4 回填：编译报告按路径后缀对齐本文件）。
 fn text_file_body(
+  diagnostic_lines : Array[Int32],
   buffer : @wb.TextBuffer,
   host : @wb.EditorHost[Msg],
   editor_width : Double,
@@ -1084,7 +1375,7 @@ fn text_file_body(
 ) -> @moui.View[Msg] {
   @views.row(
     [
-      project_file_gutter(buffer),
+      project_file_gutter(buffer, diagnostic_lines),
       @moui_richtext.controlled_rich_text_editor(
         value=buffer.draft,
         on_input=host.edit,
@@ -1299,24 +1590,290 @@ fn plain_code_document(
 
 ///|
 /// 工程文件编辑器的行号槽:与 IR 编辑面的 code_gutter 同构——
-/// 行号列跟随编辑器滚动（共享 project_file_scroll）。
-fn project_file_gutter(buffer : @wb.TextBuffer) -> @moui.View[Msg] {
+/// 行号列跟随编辑器滚动（共享 project_file_scroll）。诊断行：行号染红 +
+/// 标记点（与 handler 编辑面同一视觉语言）。
+fn project_file_gutter(
+  buffer : @wb.TextBuffer,
+  diagnostic_lines : Array[Int32],
+) -> @moui.View[Msg] {
   let rows : Array[@moui.View[Msg]] = []
   let line_count = buffer.draft.split("\n").count()
   let mut number = 1
   while number <= line_count {
+    let has_diagnostic = diagnostic_lines.contains(number)
     rows.push(
-      @views.text(
-        "\{number}",
-        theme=@chrome.studio_theme(),
-        role=Mono,
-        width=36.0,
+      @views.container(
+        @views.row(
+          [
+            @views.container(
+              @views.text("", width=1.0, height=1.0),
+              background=if has_diagnostic {
+                @chrome.ide_danger()
+              } else {
+                @chrome.ide_editor_background()
+              },
+              corner_radius=2.0,
+              width=5.0,
+              height=5.0,
+              padding=0.0,
+            ),
+            @views.text(
+              "\{number}",
+              theme=@chrome.studio_theme(),
+              role=Mono,
+              width=36.0,
+              height=CODE_LINE_HEIGHT,
+              align=TextEnd,
+            ).foreground(
+              if has_diagnostic {
+                @chrome.ide_danger()
+              } else {
+                @chrome.ide_text_faint()
+              },
+            ),
+          ],
+          spacing=3.0,
+          align=Center,
+        ).frame(width=44.0, height=CODE_LINE_HEIGHT),
+        width=44.0,
         height=CODE_LINE_HEIGHT,
-        align=TextEnd,
-      ).foreground(@chrome.ide_text_faint()),
+        padding=0.0,
+      ),
     )
     number = number + 1
   }
   // 行号列与编辑器在同一外层 scroll_view 里（一起滚,无独立滚动状态）。
   @views.column(rows, spacing=0.0)
+}
+
+///|
+/// 真编译诊断 → 当前工程文件的行号集合（P1-4 回填）：报告里的 file 可能
+/// 是绝对路径，按路径后缀与文档资源对齐（双向后缀，兼容工作区相对/绝对）。
+/// 草稿脏时不标注——诊断对应的是上一次编译的文本，脏了就可能错位，
+/// 诚实优于误导；保存后（下一次编译前）沿用最近一次报告。
+fn file_diagnostic_lines(
+  model : Model,
+  resource : String,
+  dirty : Bool,
+) -> Array[Int32] {
+  if dirty {
+    return []
+  }
+  let report = match model.compile_report {
+    Some(value) => value
+    None => return []
+  }
+  let lines : Array[Int32] = []
+  for diagnostic in report.diagnostics {
+    if diagnostic.line <= 0 {
+      continue
+    }
+    let matches = diagnostic.file.has_suffix(resource) ||
+      resource.has_suffix(diagnostic.file)
+    if matches && !lines.contains(diagnostic.line) {
+      lines.push(diagnostic.line)
+    }
+  }
+  lines
+}
+
+///|
+/// 文件内查找/替换条（H2）：查询行（输入 + 计数 + 上一个/下一个 +
+/// 替换行开关 + 关闭）与可选的替换行（替换 / 全部替换）。
+/// 插在错误条与编辑行之间（同 completion_popup 的「不遮正文」纪律）。
+fn find_bar(
+  model : Model,
+  t : @i18n.Translator,
+  width : Double,
+) -> @moui.View[Msg] {
+  if !model.code_ui.find_open {
+    return @views.text("", width=1.0, height=1.0)
+  }
+  let matches = @code_editor.code_find_matches(
+    model.code_draft,
+    model.code_ui.find_query,
+  )
+  let total = matches.length()
+  let count_text = if model.code_ui.find_query == "" {
+    ""
+  } else if total == 0 {
+    text(t, "app.code.find.none")
+  } else {
+    "\{model.code_ui.find_current + 1}/\{total}"
+  }
+  let field_width = (width * 0.4).max(120.0)
+  let chip = fn(
+    label : String,
+    enabled : Bool,
+    on_click : Msg,
+    width : Double,
+  ) -> @moui.View[Msg] {
+    @views.container(
+      @views.center(
+        @views.text(
+          label,
+          theme=@chrome.studio_theme(),
+          role=Caption,
+          width=(width - 8.0).max(16.0),
+          height=14.0,
+        ).foreground(
+          if enabled {
+            @chrome.ide_text()
+          } else {
+            @chrome.ide_text_faint()
+          },
+        ),
+        width~,
+        height=22.0,
+      ),
+      background=@chrome.ide_panel_alt(),
+      corner_radius=4.0,
+      width~,
+      height=22.0,
+      padding=0.0,
+    ).on_tap(if enabled { on_click } else { Msg::Noop })
+  }
+  let close_button = @views.container(
+      @views.center(
+        @views.text(
+          "✕",
+          theme=@chrome.studio_theme(),
+          role=Caption,
+          width=12.0,
+          height=14.0,
+        ).foreground(@chrome.ide_text_muted()),
+        width=22.0,
+        height=22.0,
+      ),
+      background=@chrome.ide_panel_alt(),
+      corner_radius=4.0,
+      width=22.0,
+      height=22.0,
+      padding=0.0,
+    )
+    .accessibility_label(text(t, "app.code.find.close"))
+    .on_tap(FindClose)
+  let query_row = @chrome.fill_row(
+    [
+      @views.text_field(
+        model.code_ui.find_query,
+        on_input=query => FindQueryChanged(query),
+        on_submit=Some(FindNext),
+        placeholder=text(t, "app.code.find"),
+        width=field_width,
+        height=@chrome.FIELD_HEIGHT,
+      ),
+      @views.text(
+        @chrome.fit_label(count_text, 72.0),
+        theme=@chrome.studio_theme(),
+        role=Caption,
+        width=72.0,
+        height=16.0,
+        align=TextCenter,
+      ).foreground(@chrome.ide_text_faint()),
+      chip(
+        text(t, "app.code.find.prev"),
+        total > 0,
+        FindPrev,
+        @chrome.text_estimate_width(text(t, "app.code.find.prev")) + 20.0,
+      ),
+      chip(
+        text(t, "app.code.find.next"),
+        total > 0,
+        FindNext,
+        @chrome.text_estimate_width(text(t, "app.code.find.next")) + 20.0,
+      ),
+      chip(
+        text(t, "app.code.replace"),
+        model.code_ui.find_replace_open == false,
+        FindToggleReplaceRow,
+        @chrome.text_estimate_width(text(t, "app.code.replace")) + 20.0,
+      ),
+      @views.spacer(min_length=6.0, weight=1.0),
+      close_button,
+    ],
+    (width - 16.0).max(160.0),
+    6.0,
+    Center,
+  )
+  let rows : Array[@moui.View[Msg]] = [
+    @views.container(
+      query_row,
+      width=(width - 16.0).max(160.0),
+      height=30.0,
+      padding=0.0,
+    ),
+  ]
+  if model.code_ui.find_replace_open {
+    let replace_width = (width * 0.4).max(120.0)
+    rows.push(
+      @views.container(
+        @chrome.fill_row(
+          [
+            @views.text_field(
+              model.code_ui.find_replace,
+              on_input=value => FindReplaceChanged(value),
+              on_submit=Some(FindReplaceCurrent),
+              placeholder=text(t, "app.code.replace"),
+              width=replace_width,
+              height=@chrome.FIELD_HEIGHT,
+            ),
+            chip(
+              text(t, "app.code.replace"),
+              total > 0 && model.code_ui.find_current >= 0,
+              FindReplaceCurrent,
+              @chrome.text_estimate_width(text(t, "app.code.replace")) + 20.0,
+            ),
+            chip(
+              text(t, "app.code.replace.all"),
+              total > 0,
+              FindReplaceAll,
+              @chrome.text_estimate_width(text(t, "app.code.replace.all")) +
+              20.0,
+            ),
+            @views.spacer(min_length=6.0, weight=1.0),
+          ],
+          (width - 16.0).max(160.0),
+          6.0,
+          Center,
+        ),
+        width=(width - 16.0).max(160.0),
+        height=30.0,
+        padding=0.0,
+      ),
+    )
+  }
+  let replace_extra = if model.code_ui.find_replace_open { 34.0 } else { 0.0 }
+  @views.container(
+    @views.column(rows, spacing=2.0),
+    background=@chrome.ide_panel(),
+    width~,
+    height=34.0 + replace_extra,
+    padding=0.0,
+  )
+}
+
+///|
+/// .md 预览视图（H7）：momark 引擎的阅读级渲染（markdown_viewer——
+/// 段落换行/标题/列表/代码/链接；数学与 Mermaid 明确不支持，
+/// 未支持的语法按原文诚实呈现）。高度 = 内容估算与视口取大。
+fn markdown_preview_view(
+  source : String,
+  width : Double,
+  viewport : Double,
+) -> @moui.View[Msg] {
+  let font = @text.FontSpec::new(size=13.0)
+  let content_height = @md.markdown_content_height(
+    content=source,
+    width~,
+    font~,
+  ).max(viewport)
+  @moui_richtext.markdown_viewer(
+    source~,
+    size=@geometry.Size::new(width~, height=content_height),
+    font~,
+    foreground=@chrome.ide_text(),
+    background=@graphics.Brush::solid(@chrome.ide_editor_background()),
+    corner_radius=0.0,
+  )
 }

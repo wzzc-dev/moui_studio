@@ -31,19 +31,44 @@ test "scrolled records only the y offset" {
 test "set completions opens the popup" {
   let opened = apply_code_ui(
     CodeUiState::new(),
-    SetCompletions(["如果", "循环"]),
+    SetCompletions([
+      @code_editor.CodeCompletionItem::new(label="如果", insert_text="如果"),
+      @code_editor.CodeCompletionItem::new(
+        label="随机数",
+        insert_text="随机数()",
+        detail="函数",
+      ),
+    ]),
   )
-  assert_eq(opened.completions, ["如果", "循环"])
+  assert_eq(opened.completions.length(), 2)
+  assert_eq(opened.completions[0].label, "如果")
+  assert_eq(opened.completions[1].insert_text, "随机数()")
+  // 打开即选中第 0 项
+  assert_eq(opened.completion_selected, 0)
   assert_true(opened.completion_open)
-  // 关闭弹层只清开关，候选词保留（下一次触发会整体覆盖）。
+  // 键盘导航：下移夹上界
+  let moved = apply_code_ui(opened, CompletionMove(5))
+  assert_eq(moved.completion_selected, 1)
+  let back = apply_code_ui(moved, CompletionMove(-1))
+  assert_eq(back.completion_selected, 0)
+  // 空候选移动是空操作
+  let empty = apply_code_ui(CodeUiState::new(), CompletionMove(1))
+  assert_eq(empty.completion_selected, 0)
+  // 关闭弹层清开关并归零选中（下一次触发会整体覆盖候选）。
   let dismissed = apply_code_ui(opened, DismissCompletion)
   assert_false(dismissed.completion_open)
   assert_eq(dismissed.completions.length(), 2)
+  assert_eq(dismissed.completion_selected, 0)
 }
 
 ///|
 test "apply completion advances caret clears selection and closes popup" {
-  let opened = apply_code_ui(CodeUiState::new(), SetCompletions(["循环"]))
+  let opened = apply_code_ui(
+    CodeUiState::new(),
+    SetCompletions([
+      @code_editor.CodeCompletionItem::new(label="循环", insert_text="循环"),
+    ]),
+  )
   let applied = apply_code_ui(opened, ApplyCompletion(18))
   assert_eq(applied.caret, 18)
   assert_eq(applied.selection, None)
@@ -71,7 +96,9 @@ test "all code ui arms return no effect" {
     CaretMoved(0, None),
     Scrolled(4.0),
     DismissCompletion,
-    SetCompletions(["x"]),
+    SetCompletions([
+      @code_editor.CodeCompletionItem::new(label="x", insert_text="x"),
+    ]),
     ApplyCompletion(1),
     GoToLine(1, 0.0),
   ]

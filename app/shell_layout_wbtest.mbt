@@ -857,7 +857,10 @@ test "composer mode routes send to existing channels" {
       explain.selected_handler,
     )
   }
-  // 修复模式 → 代码草稿回到 IR 的规范渲染。
+  // 修复模式 → **可审查的修复提案**：输入态（草稿 + 语法诊断）原样保留，
+  // 用户卡进转录；真实提交在程序级 RepairProposal 臂（busy 占位 + 校验链
+  // 回执 → 待采纳 diff 卡，在 app_test 的消息流测试里断言）。纯链只断言
+  // 输入态不被破坏——修复不再「把草稿打回 IR 渲染」丢掉手改。
   // EditCode 只写草稿；提交（切模式会先 commit）才产生解析错误。
   // RunStart 会先 commit_code：非法草稿不被采纳（草稿原样保留，
   // notice 里给出本地化错误——正是修复模式的输入态）。
@@ -869,23 +872,17 @@ test "composer mode routes send to existing channels" {
     fail("invalid draft was not rejected: " + broken.code_draft)
   }
   let repaired = apply_shell(
-    apply_shell(broken, AiUiOp(@ai.SetComposerMode(ComposeRepair))),
+    apply_shell(
+      apply_shell(broken, AiUiOp(@ai.SetComposerMode(ComposeRepair))),
+      AiSessionOp(@ai.SetPromptDraft("把这段代码修好")),
+    ),
     ComposerRun,
   )
-  if repaired.code_error != "" {
-    fail("repair left an error: " + repaired.code_error)
+  assert_eq(repaired.code_draft, broken.code_draft)
+  assert_eq(repaired.code_error, broken.code_error)
+  if repaired.ai_sessions.current().cards.length() == 0 {
+    fail("repair mode lost the user card")
   }
-  // 修好之后草稿是 IR 的规范渲染：注释头 + 唯一那条 set_text 语句
-  // 修复后的草稿就是 IR 的规范渲染（与 render_handler 逐字相同），
-  // 且不再是那份非法文本——按具体关键字断言会漏掉语言差异
-  // （中文渲染成「设置文本」，英文才是 set_text）。
-  guard current_handler(repaired) is Some(handler) else { fail("handler gone") }
-  let canonical = @studio_lang.render_handler(
-    handler,
-    repaired.language.dsl_language(),
-  )
-  assert_eq(repaired.code_draft, canonical)
-  assert_true(apply_shell(repaired, RunStart).run is Some(_))
 }
 
 ///|
@@ -1598,11 +1595,11 @@ test "dragging the column sash resizes the left panel (e2e)" {
       ),
     ),
   )
-  // 重渲：左栏面板（@chrome.ide_panel 底色、起点 = 活动栏宽）应变宽 60
+  // 重渲：左栏面板（@chrome.ide_panel 底色、起点 = 活动栏宽）应变宽 60。
+  // 岛屿式布局：sash 不再画底色（它是两块岛之间的透底缝），分隔位置改由
+  // 「左栏岛的右缘」表达——左栏宽 +60 后，岛右缘 = 活动栏宽 + 新宽。
   let panel = @chrome.ide_panel()
-  let sash_color = @chrome.ide_border_soft()
   let mut left_width = 0.0
-  let mut sash_x = -1.0
   for command in runtime.draw_commands() {
     match command {
       @core.FillRoundedRectBrush(rounded, @graphics.Brush::Solid(color)) => {
@@ -1614,14 +1611,6 @@ test "dragging the column sash resizes the left panel (e2e)" {
           rect.origin.x == @chrome.ICONBAR_WIDTH {
           left_width = rect.size.width
         }
-        if color.r == sash_color.r &&
-          color.g == sash_color.g &&
-          rect.size.height > 500.0 &&
-          rect.origin.x > @chrome.ICONBAR_WIDTH &&
-          rect.origin.x < 500.0 &&
-          sash_x < 0.0 {
-          sash_x = rect.origin.x
-        }
       }
       _ => ()
     }
@@ -1630,10 +1619,6 @@ test "dragging the column sash resizes the left panel (e2e)" {
   assert_true(
     (left_width - expected).abs() < 0.6,
     msg="left panel width=\{left_width} should be \{expected} after dragging +60",
-  )
-  assert_true(
-    (sash_x - (@chrome.ICONBAR_WIDTH + expected)).abs() < 0.6,
-    msg="sash x=\{sash_x} should follow the panel edge",
   )
 }
 

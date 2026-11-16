@@ -173,6 +173,98 @@ pub fn update_ide_msgs(model : Model, msg : Msg) -> (Model, @moui.Effect[Msg])? 
       let (next, _) = scope.update(model, op)
       Some((next, @moui.Effect::none()))
     }
+    // ── 文件内查找/替换（H2）────────────────────────────────────
+    // 开合/导航/替换都要读 code_draft 现算命中集，住壳；查询/替换草稿与
+    // 游标是纯界面态，经 CodeUiOp 回写切片。命中集用 richtext code_editor
+    // 的 code_find_matches（大小写敏感、顺序不重叠），环绕与滚动对齐用
+    // @code 的纯助手。
+    FindOpen => {
+      let seed = @code.find_seed_from_selection(
+        model.code_draft,
+        model.code_ui.selection,
+      )
+      let (next, _) = code_ui_scope().update(model, @code.FindOpened(seed))
+      Some((next, @moui.Effect::none()))
+    }
+    FindClose => {
+      let (next, _) = code_ui_scope().update(model, @code.FindClosed)
+      Some((next, @moui.Effect::none()))
+    }
+    FindQueryChanged(query) => {
+      let (next, _) = code_ui_scope().update(model, @code.FindQuerySet(query))
+      Some((next, @moui.Effect::none()))
+    }
+    FindReplaceChanged(text) => {
+      let (next, _) = code_ui_scope().update(model, @code.FindReplaceSet(text))
+      Some((next, @moui.Effect::none()))
+    }
+    FindToggleReplaceRow => {
+      let (next, _) = code_ui_scope().update(
+        model,
+        @code.FindReplaceRow(!model.code_ui.find_replace_open),
+      )
+      Some((next, @moui.Effect::none()))
+    }
+    FindNext => Some((find_step(model, forward=true), @moui.Effect::none()))
+    FindPrev => Some((find_step(model, forward=false), @moui.Effect::none()))
+    FindReplaceCurrent => {
+      let matches = @code_editor.code_find_matches(
+        model.code_draft,
+        model.code_ui.find_query,
+      )
+      let current = model.code_ui.find_current
+      if current < 0 || current >= matches.length() {
+        return Some((model, @moui.Effect::none()))
+      }
+      let range = matches[current]
+      let new_source = @code.replace_range(
+        model.code_draft,
+        range.start,
+        range.end,
+        model.code_ui.find_replace,
+      )
+      if new_source == model.code_draft {
+        return Some((model, @moui.Effect::none()))
+      }
+      // 替换即编辑：与键入同一条草稿管线（诊断重算）。替换后从替换点
+      // 继续定位下一个命中（无则回到 0，保持「替换并继续」的手感）。
+      let drafted = with_draft_diagnostics({ ..model, code_draft: new_source, })
+      let next = find_reveal_after(drafted, range.start)
+      Some((next, @moui.Effect::none()))
+    }
+    FindReplaceAll => {
+      if model.code_ui.find_query == "" {
+        return Some((model, @moui.Effect::none()))
+      }
+      let new_source = @code_editor.code_replace_all(
+        model.code_draft,
+        model.code_ui.find_query,
+        model.code_ui.find_replace,
+      )
+      if new_source == model.code_draft {
+        return Some((model, @moui.Effect::none()))
+      }
+      let drafted = with_draft_diagnostics({ ..model, code_draft: new_source, })
+      let (next, _) = code_ui_scope().update(drafted, @code.FindCurrentSet(-1))
+      Some((next, @moui.Effect::none()))
+    }
+    // 行注释切换（H4）：受影响行组的加/去注释，选区重钉行区间（滚动
+    // 不动）。与键入同一条草稿管线（诊断重算）。
+    ToggleLineComment => {
+      let (text, caret, selection) = @code.toggle_line_comment(
+        model.code_draft,
+        model.code_ui.caret,
+        model.code_ui.selection,
+      )
+      let drafted = with_draft_diagnostics({ ..model, code_draft: text, })
+      let scroll_y = drafted.code_ui.scroll.y
+      let ui_msg = match selection {
+        Some(range) => @code.FindSelection(range.start, range.end, scroll_y)
+        None => @code.GoToLine(caret, scroll_y)
+      }
+      let (next, _) = code_ui_scope().update(drafted, ui_msg)
+      Some((next, @moui.Effect::none()))
+    }
     // 代码编辑器纯 UI 状态切片（S5g）：零副作用，effect 原样丢弃。
     CodeUiOp(op) => {
       let scope = code_ui_scope()
@@ -458,7 +550,7 @@ pub fn update_ide_msgs(model : Model, msg : Msg) -> (Model, @moui.Effect[Msg])? 
     // project_state 切片（ProjectOp 委托）。
     TriggerCompletion => {
       let (word, _) = @code.word_at_caret(model.code_draft, model.code_ui.caret)
-      let candidates = @code.completions_for(
+      let candidates = @code.completion_items_for(
         model.language.dsl_language(),
         model.program.controls,
         model.code_draft,
@@ -474,17 +566,25 @@ pub fn update_ide_msgs(model : Model, msg : Msg) -> (Model, @moui.Effect[Msg])? 
         Some((model, @moui.Effect::none()))
       }
     }
-    ApplyCompletion(word) => {
-      let (text, caret) = @code.apply_completion(
-        model.code_draft,
-        model.code_ui.caret,
-        word,
+    // 键盘/点击采纳（H3）：选中项的 insert_text 经既有补全插入管线
+    // 写回草稿（光标落在 `()` 内），弹层关闭由切片 ApplyCompletion 收尾。
+    CompletionAcceptSelected =>
+      Some(
+        (
+          completion_accept(model, selected_completion_item(model)),
+          @moui.Effect::none(),
+        ),
       )
-      let (next, _) = code_ui_scope().update(
-        with_draft_diagnostics({ ..model, code_draft: text, }),
-        @code.ApplyCompletion(caret),
-      )
-      Some((next, @moui.Effect::none()))
+    CompletionAcceptLabel(label) => {
+      // 点击采纳：label 在候选里唯一（候选由 label 前缀过滤生成）。
+      let mut picked : @code_editor.CodeCompletionItem? = None
+      for item in model.code_ui.completions {
+        if item.label == label {
+          picked = Some(item)
+          break
+        }
+      }
+      Some((completion_accept(model, picked), @moui.Effect::none()))
     }
     JumpToDeclaration => {
       let line = @code.declaration_line_of(
@@ -1148,4 +1248,109 @@ fn age_toasts(model : Model) -> Model {
     }
   }
   { ..model, toasts: kept, }
+}
+
+///|
+/// 文件内查找（H2）：按当前查询现算命中集并步进一格（环绕）。
+/// 游标与定位（光标/选区/滚动）回写切片；无命中时游标归 -1。
+fn find_step(model : Model, forward~ : Bool) -> Model {
+  let matches = @code_editor.code_find_matches(
+    model.code_draft,
+    model.code_ui.find_query,
+  )
+  if matches.length() == 0 {
+    let (next, _) = code_ui_scope().update(model, @code.FindCurrentSet(-1))
+    return next
+  }
+  let index = if forward {
+    @code.find_next_index(matches.length(), model.code_ui.find_current)
+  } else {
+    @code.find_prev_index(matches.length(), model.code_ui.find_current)
+  }
+  find_reveal_at(model, matches, index)
+}
+
+///|
+/// 把命中集的第 `index` 个写成当前：游标 + 选区 + 滚动对齐（一次切片
+/// 定位消息承载三个 UI 量）。
+fn find_reveal_at(
+  model : Model,
+  matches : Array[@core.TextRange],
+  index : Int32,
+) -> Model {
+  let range = matches[index]
+  let line = @code_editor.code_editor_caret_position(
+      model.code_draft,
+      range.start,
+    ).line
+  let line_count = @code.split_line_texts(model.code_draft).length().to_double()
+  let content_height = line_count * CODE_LINE_HEIGHT
+  let scroll_y = @code.find_scroll_y(
+    line,
+    CODE_LINE_HEIGHT,
+    120.0,
+    content_height,
+  )
+  let (stepped, _) = code_ui_scope().update(model, @code.FindCurrentSet(index))
+  let (next, _) = code_ui_scope().update(
+    stepped,
+    @code.FindSelection(range.start, range.end, scroll_y),
+  )
+  next
+}
+
+///|
+/// 单处替换后的重新定位：从替换点起找第一个命中（其后没有则回 0），
+/// 替换点本身若仍命中也认（替换文本包含查询词的情况）。
+fn find_reveal_after(model : Model, from : Int32) -> Model {
+  let matches = @code_editor.code_find_matches(
+    model.code_draft,
+    model.code_ui.find_query,
+  )
+  if matches.length() == 0 {
+    let (next, _) = code_ui_scope().update(model, @code.FindCurrentSet(-1))
+    return next
+  }
+  let mut index = 0
+  for i, range in matches {
+    if range.start >= from {
+      index = i
+      break
+    }
+    index = matches.length() - 1
+  }
+  find_reveal_at(model, matches, index)
+}
+
+///|
+/// 当前选中的补全项（键盘采纳路径）；越界/无候选返回 None。
+fn selected_completion_item(model : Model) -> @code_editor.CodeCompletionItem? {
+  let items = model.code_ui.completions
+  let index = model.code_ui.completion_selected
+  if index < 0 || index >= items.length() {
+    None
+  } else {
+    Some(items[index])
+  }
+}
+
+///|
+/// 采纳一条补全：insert_text 替换光标词写回草稿（诊断重算），光标由
+/// apply_completion_item 给出（`()` 模板落括号内），切片关弹层。
+fn completion_accept(
+  model : Model,
+  item : @code_editor.CodeCompletionItem?,
+) -> Model {
+  let item = match item {
+    Some(value) => value
+    None => return model
+  }
+  let (text, caret) = @code.apply_completion_item(
+    model.code_draft,
+    model.code_ui.caret,
+    item,
+  )
+  let drafted = with_draft_diagnostics({ ..model, code_draft: text, })
+  let (next, _) = code_ui_scope().update(drafted, @code.ApplyCompletion(caret))
+  next
 }

@@ -143,24 +143,9 @@ test "markdown inline styles code bold italic" {
 
 ///|
 test "markdown unsupported syntax degrades to plain paragraphs" {
-  // 表格 → 原样文本段落（不吞不猜）
-  let table = parse_markdown("| 列一 | 列二 |\n|---|---|\n| a | b |")
-  // 连续未支持行合并为一段（软换行分隔），全部原样保留
-  assert_eq(table.length(), 1)
-  match table[0] {
-    MbParagraph(pieces) =>
-      assert_eq(
-        inline_text(pieces),
-        "| 列一 | 列二 |\n|---|---|\n| a | b |",
-      )
-    _ => abort("expected paragraph")
-  }
-  // 引用块 → 原样文本段落
-  let quote = parse_markdown("> 引用内容")
-  match quote[0] {
-    MbParagraph(pieces) => assert_eq(inline_text(pieces), "> 引用内容")
-    _ => abort("expected paragraph")
-  }
+  // 表格 / 引用块已升级为**受支持的块**（见各自的双向测试）——这里的
+  // 降级案例换成真正不在子集里的语法：链接（无导航，标记原样保留）、
+  // 四级标题、任务列表项。
   // 链接 → 纯文本（无导航 v1，标记原样保留）
   let link = parse_markdown("见 [文档](https://example.com) 说明")
   match link[0] {
@@ -204,4 +189,59 @@ test "markdown streaming suffix stays parseable" {
     _ => abort("prefix paragraph must be identical")
   }
   assert_eq(more.length(), 3)
+}
+
+///|
+test "markdown blockquote parses consecutive quote lines" {
+  let blocks = parse_markdown("> 第一行\n> 第二行\n\n普通段落")
+  assert_eq(blocks.length(), 2)
+  match blocks[0] {
+    MbBlockquote(lines) => {
+      assert_eq(lines.length(), 2)
+      assert_eq(inline_text(lines[0]), "第一行")
+      assert_eq(inline_text(lines[1]), "第二行")
+    }
+    _ => abort("expected blockquote")
+  }
+  // `>text`（无空格）也认；引用行内的粗体照常解析
+  let tight = parse_markdown(">**加粗**")
+  match tight[0] {
+    MbBlockquote(lines) =>
+      match lines[0][0] {
+        MiBold(text) => assert_eq(text, "加粗")
+        _ => abort("expected bold in quote")
+      }
+    _ => abort("expected blockquote")
+  }
+}
+
+///|
+test "markdown pipe table parses header rows and cells" {
+  let source = "| 名称 | 值 |\n|---|---|\n| 甲 | 1 |\n| 乙 | 2 |\n\n后文"
+  let blocks = parse_markdown(source)
+  assert_eq(blocks.length(), 2)
+  match blocks[0] {
+    MbTable(rows) => {
+      // 表头 + 两行数据
+      assert_eq(rows.length(), 3)
+      assert_eq(inline_text(rows[0][0]), "名称")
+      assert_eq(inline_text(rows[0][1]), "值")
+      assert_eq(inline_text(rows[1][0]), "甲")
+      assert_eq(inline_text(rows[2][1]), "2")
+    }
+    _ => abort("expected table")
+  }
+  // 分隔行的对齐冒号也认；首尾无边界管道也认
+  let loose = parse_markdown("a | b\n:--- | ---:\n1 | 2")
+  match loose[0] {
+    MbTable(rows) => assert_eq(rows.length(), 2)
+    _ => abort("expected table")
+  }
+  // 含竖线但下一行不是分隔行 → 不当表格（诚实降级为段落）
+  let not_table = parse_markdown("a | b\n普通续行")
+  assert_eq(not_table.length(), 1)
+  match not_table[0] {
+    MbParagraph(_) => ()
+    _ => abort("expected paragraph")
+  }
 }

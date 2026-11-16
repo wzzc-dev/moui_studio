@@ -47,8 +47,12 @@
     );
     const resolveWasmUrl = async () => {
       const tried = [];
+      // 版本参数与 plugin_bridge 的 ?v 同步 bump：wasm 同样会被浏览器
+      // 启发式缓存吞掉（实测：桥更新后仍跑旧模块，AI 通道"消失"）。
+      const version = "5";
       for (const candidate of wasmCandidates) {
         const url = new URL(candidate, import.meta.url);
+        url.searchParams.set("v", version);
         tried.push(url.pathname);
         try {
           const response = await fetch(url, { method: "HEAD" });
@@ -58,7 +62,10 @@
         }
       }
       throw new Error(
-        "找不到 web_wasm.wasm，请先运行 `moon build web_wasm --target wasm-gc`。已尝试：\n" +
+        "找不到 web_wasm.wasm，请先运行 `moon build web_wasm --target wasm-gc`；" +
+        "如果已经构建过，多半是静态服务的根目录不对——要从**仓库根目录**起服务" +
+        "（`python3 -m http.server 8766`）并打开 /web_wasm/，只把 web_wasm 当根" +
+        "时本页够不到仓库根下的 _build/ 与 .mooncakes/。已尝试：\n" +
         tried.join("\n"),
       );
     };
@@ -72,7 +79,10 @@
     // 时序：注册来源 → 注入 import object → 实例化 wasm → 预实例化插件
     // （浏览器 instantiate 是异步的，而宿主→插件的调用必须同步——插件在
     // 预实例化完成后才进入「已就绪」状态）。
-    const pluginBridge = await import("./plugin_bridge.js");
+    // 版本参数破缓存：plugin_bridge 承载 provider 回执通道，浏览器对
+    // ES module 的启发式缓存可能吞掉刚更新的桥（实测：改完立刻加载仍报
+    // 「provider_post: function import requires a callable」）。
+    const pluginBridge = await import("./plugin_bridge.js?v=2");
     // 插件来源：默认加载随包分发的示例插件（`plugins/plugin_fixture.wasm`，
     // 由 `scripts/build_plugin.sh` 产出）；页面可用
     // `globalThis.__MOUI_STUDIO_PLUGIN_SOURCES__` 覆盖它（形如
@@ -94,6 +104,8 @@
       imports: pluginBridge.createStudioHostImports(),
     })
       .then(async (instance) => {
+        // provider 回执通道：把 wasm 导出交给桥（fetch 完成后回调用）。
+        pluginBridge.registerWasmInstance(instance);
         // 插件就绪后**主动把贡献描述推给宿主**（宿主构造 runtime 早于
         // 插件就绪——浏览器 instantiate 是异步的，实测差约 90ms——宿主
         // 「拉」只会拉到空列表）。

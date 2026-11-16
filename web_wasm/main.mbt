@@ -1,8 +1,10 @@
 ///|
 /// MoUI Studio Web 入口（wasm-gc）：薄组合根。
-/// 浏览器没有 HTTP 通道（真实 provider 仅 native worker），AI 显式降级：
-/// `ai_available=false` → composer 隐藏 + native 引导文案，不出假按钮。
-/// apply_locale 经 Ref 后置绑定（runtime 构造时还不存在）。
+/// AI 通道（P-web）：provider 走 **JS fetch 直连**——宿主把请求交给 JS 的
+/// `fetch`（浏览器允许跨域 POST，前提是 provider 服务端返回 CORS 头），
+/// 回执经导出 `studio_provider_complete` 送回 wasm。凭据仍只在会话内存
+/// （设置面板热填，不落 localStorage）。CORS 拒绝/离线时如实报错，
+/// 不出假回复。apply_locale 经 Ref 后置绑定（runtime 构造时还不存在）。
 
 ///|
 /// 平台墙钟 → app 的 StudioClock 纯数据映射（mo_desktop 的 DesktopClock
@@ -138,6 +140,138 @@ fn studio_read_string(handle : Int32) -> String {
 }
 
 ///|
+/// 待回执的 provider 请求（id → 回调组）。fetch 是异步的，回调先挂表，
+/// `studio_provider_complete` 按 id 取走并触发。
+priv struct WebProviderJob {
+  on_chunk : ((String) -> Unit)?
+  on_result : (Result[String, String]) -> Unit
+}
+
+///|
+let web_provider_jobs : Ref[Array[(Int32, WebProviderJob)]] = Ref([])
+
+///|
+let web_provider_next_id : Ref[Int32] = Ref(1)
+
+///|
+/// wasm 字符串 → JS 字符串句柄（复用插件桥的 begin/append/finish 协议）。
+fn js_string(text : String) -> @plugin_runtime_web.WebString {
+  @plugin_runtime_web.string_to_js(text)
+}
+
+///|
+/// wasm→JS：发起 provider POST（浏览器 fetch 跨域需服务端 CORS 允许）。
+extern "wasm" fn studio_provider_post(
+  request_id : Int32,
+  url : @plugin_runtime_web.WebString,
+  key : @plugin_runtime_web.WebString,
+  body : @plugin_runtime_web.WebString,
+) -> Unit = "studio" "provider_post"
+
+///|
+/// Web 端 ProviderSubmit：与 native worker 同一条请求构造管线
+/// （history → messages、prompt 收尾、json_mode），传输换成 JS fetch。
+/// UI 线程同步返回；结果经 `studio_provider_complete` 回到回调。
+fn web_provider_submit(
+  spec : @studio_app.ProviderRequestSpec,
+  callback : (Result[String, String]) -> Unit,
+) -> Unit {
+  let id = web_provider_next_id.val
+  web_provider_next_id.val = id + 1
+  web_provider_jobs.val.push(
+    (id, { on_chunk: spec.on_chunk, on_result: callback, }),
+  )
+  let request_base = @provider.CompletionRequest::new(spec.model, spec.system)
+  let request = {
+    ..request_base,
+    messages: spec.history.map(msg => {
+      match msg.0 {
+        "assistant" =>
+          @provider.ChatMessage::{ role: Assistant, content: msg.1, }
+        _ => @provider.ChatMessage::{ role: User, content: msg.1, }
+      }
+    }),
+    json_mode: spec.json_mode,
+  }.with_message(User, spec.prompt)
+  let body = @provider.build_request_body(request).stringify()
+  studio_provider_post(
+    id,
+    js_string(@provider.completion_url(spec.endpoint)),
+    js_string(spec.key),
+    js_string(body),
+  )
+}
+
+///|
+/// JS → 宿主：provider POST 回执（成功/HTTP 错误/网络异常都走这里）。
+/// `ok=1` 时 body 为响应原文；`ok=0` 时 status>0 为 HTTP 状态码、status=0
+/// 为网络/CORS 失败（body 是错误描述）。有流式回调时按 24 字符切块
+/// （与 native worker 同款的模拟流，wire 级 SSE 待续）。
+pub fn studio_provider_complete(
+  request_id : Int32,
+  ok : Int32,
+  status : Int32,
+  body_handle : Int32,
+) -> Unit {
+  let body = studio_read_string(body_handle)
+  let jobs = web_provider_jobs.val
+  let mut found : WebProviderJob? = None
+  let kept : Array[(Int32, WebProviderJob)] = []
+  for entry in jobs {
+    if entry.0 == request_id {
+      found = Some(entry.1)
+    } else {
+      kept.push(entry)
+    }
+  }
+  web_provider_jobs.val = kept
+  let job = match found {
+    Some(value) => value
+    None => return
+  }
+  let result : Result[String, String] = if ok == 1 {
+    @provider.parse_completion(body)
+  } else if status > 0 {
+    Err("provider 返回 HTTP \{status}：\{body}")
+  } else {
+    Err(
+      "网络错误：\{body}（Web 端需 provider 服务端允许跨域访问）",
+    )
+  }
+  match result {
+    Ok(text) =>
+      match job.on_chunk {
+        Some(chunk_cb) => {
+          let chars : Array[Char] = []
+          for ch in text {
+            chars.push(ch)
+          }
+          let chunk_size = 24
+          let mut i = 0
+          while i < chars.length() {
+            let end = if i + chunk_size < chars.length() {
+              i + chunk_size
+            } else {
+              chars.length()
+            }
+            let piece = StringBuilder()
+            let mut k = i
+            while k < end {
+              piece.write_char(chars[k])
+              k = k + 1
+            }
+            chunk_cb(piece.to_string())
+            i = end
+          }
+        }
+        None => ()
+      }
+    Err(_) => ()
+  }
+  (job.on_result)(result)
+}
+
+///|
 fn main {
   // 实时查插件贡献（web 端）：宿主向 JS 侧问「哪些插件就绪了」。
   //
@@ -216,7 +350,10 @@ fn main {
         }
       },
       environment=@web.app_environment(),
-      ai_available=false,
+      // Web 端 AI 通道：fetch 直连（见文件头注释）。凭据在设置面板热填；
+      // 未填时各 provider 模式如实给接通引导。
+      provider_submit=web_provider_submit,
+      ai_available=true,
       wall_clock=Some(web_studio_clock),
       apply_locale=tag => {
         match runtime_ref.val {

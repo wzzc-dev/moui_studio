@@ -432,3 +432,40 @@ pub fn proposal_user_prompt(
   "\n\nUser request:\n" +
   request
 }
+
+///|
+/// 修复模式的 system prompt：与生成同一条提案 schema，但任务是**修复**——
+/// 用户的代码草稿有语法/结构问题，把草稿的意图改写成合法语句，以
+/// handlers.update 的形式交付（可审查 diff 卡，采纳/拒绝由人决定）。
+/// 严禁整程序重写：只动目标子程序，其余对象保持原样。
+pub fn repair_system_prompt() -> String {
+  "You repair a MoUI Studio handler whose edited source draft is broken. Reply with a MoUI Studio proposal JSON only (same schema as proposals: {version:1, summary:{zh,en}, window?, controls:{add,update,remove}, variables:{add,update,remove}, handlers:{add,update,remove}, open_handler?}). Fix ONLY the target handler: put the corrected statements in handlers.update for that exact handler (same control_name and event), preserving the draft's intent. Statements use ops declare/assign/if/count_loop/while/break/call with expression trees {t:num|str|bool|var|not|neg|bin|call}. Builtins: message_box, set_text, append_row, get_text, get_number, to_text, text_length, contains, random, row_count, row_at, selected_row and ask, submit_data (gates). The updated handler MUST include note {zh,en}. Do not add, update or remove any other object unless the fix strictly requires it. Never output source code; only the proposal JSON. After the JSON, add a line PLAN: followed by 2-4 short numbered steps describing the fix, in the user's language."
+}
+
+///|
+/// 修复模式的用户 prompt：当前程序 IR + 目标子程序身份 + **用户草稿原文**
+/// + 语法诊断。草稿是修复的对象——没有它模型只能凭 IR 重新发明；诊断
+/// （行号 + 消息，可能为空）告诉模型问题在哪。
+pub fn repair_user_prompt(
+  program : @ir.StudioProgram,
+  handler : @ir.Handler,
+  draft : String,
+  diagnostic : String,
+) -> String {
+  let diagnostic_text = if diagnostic.trim() == "" {
+    "(no syntax diagnostic reported)"
+  } else {
+    diagnostic
+  }
+  "Current program (JSON IR):\n" +
+  @codec.encode_program(program) +
+  "\n\nHandler to repair: control_name=" +
+  handler.control_name +
+  " event=" +
+  handler.event.tag() +
+  "\n\nThe user's edited draft (may be syntactically invalid):\n" +
+  draft +
+  "\n\nSyntax diagnostic:\n" +
+  diagnostic_text +
+  "\n\nProduce a repair proposal that fixes the draft while keeping its intent."
+}

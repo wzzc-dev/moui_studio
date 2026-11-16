@@ -40,6 +40,19 @@ const pluginInstances = new Map();
 // 宿主推来的插件贡献描述：plugin_id → JSON。
 const pushedContributions = new Map();
 
+// wasm 实例导出（provider 回执的 JS→wasm 方向；页面启动时注册一次）。
+// fetch 是异步的，回执必须从 JS 侧调 wasm 的导出 `studio_provider_complete`
+// ——与 `studio_reload_plugins` 轮询同一条「JS 主动送」的方向。
+let wasmExports = null;
+
+/**
+ * 注册 wasm 实例导出（boot 完成后调用一次）。
+ * @param {WebAssembly.Instance} instance
+ */
+export function registerWasmInstance(instance) {
+  wasmExports = instance?.exports ?? null;
+}
+
 // 宿主侧的 push 通道（由 createStudioHostImports 建立时注入）。
 let hostPushChannel = null;
 
@@ -436,6 +449,36 @@ export function createStudioHostImports() {
       },
       log(message) {
         console.log("[studio plugin]", readString(message));
+      },
+      // AI provider 通道（P-web）：wasm 把 chat/completions 请求交给 JS 的
+      // fetch。跨域 POST 需要 provider 服务端返回 CORS 头；被拒/离线时
+      // 以 status=0 回报，wasm 侧如实转成错误消息（不出假回复）。
+      // 回执经 wasm 导出 studio_provider_complete 送回（request_id 配对）。
+      provider_post(requestId, urlHandle, keyHandle, bodyHandle) {
+        const url = readString(urlHandle);
+        const key = readString(keyHandle);
+        const body = readString(bodyHandle);
+        const headers = { "Content-Type": "application/json" };
+        if (key) {
+          headers.Authorization = `Bearer ${key}`;
+        }
+        fetch(url, { method: "POST", headers, body })
+          .then(async response => {
+            const text = await response.text();
+            const handle = createStringHandle(text);
+            wasmExports?.studio_provider_complete?.(
+              requestId,
+              response.ok ? 1 : 0,
+              response.status,
+              handle,
+            );
+          })
+          .catch(error => {
+            const handle = createStringHandle(
+              String(error?.message ?? error),
+            );
+            wasmExports?.studio_provider_complete?.(requestId, 0, 0, handle);
+          });
       },
       // 宿主推来插件 ABI 描述（内存偏移、导出名）。
       //

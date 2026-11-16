@@ -96,7 +96,14 @@ fn shell_view(
   }
   let side_width = (width - @chrome.ICONBAR_WIDTH).max(120.0)
   let lower_height = (body_height - topbar_height - 1.0).max(200.0)
-  let pane_height = (lower_height - bottom_height).max(200.0)
+  // **岛屿式布局**（Winc 参考）：三块内容岛（左栏 / 中心工作区 / 右栏）
+  // 各自圆角、彼此留缝——窗口底色从 sash 缝与上下呼吸位透出来。
+  // 岛高比整段矮上下两个 ISLAND_GAP，由外层容器垂直居中自然产生呼吸位。
+  let island_height = (lower_height - 2.0 * @chrome.ISLAND_GAP).max(200.0)
+  let island = fn(view : @moui.View[Msg]) -> @moui.View[Msg] {
+    @views.rounded_clip(view, radius=@chrome.ISLAND_RADIUS)
+  }
+  let pane_height = (island_height - bottom_height).max(200.0)
   // VS Code 骨架第三轮：**左栏也全高**（顶栏之下直抵状态栏），底栏面板
   // 只铺中心列（左缘 = 左栏右缘，右缘 = 右栏左缘）。lower_row 从左到右：
   // [左栏全高段 | 竖发丝线 | 中心列(工作区+底栏面板) | 竖发丝线 | 右栏全高段]。
@@ -115,12 +122,13 @@ fn shell_view(
     )
   }
   // 底栏高度拖拽 sash（M8 用户反馈③）：拖动条映射为 SetBottomHeight
-  //（拖到哪栏顶就到哪，绝对映射；视图层按窗口高度钳制，update 兜底）
+  //（拖到哪栏顶就到哪，绝对映射；视图层按窗口高度钳制，update 兜底）。
+  // **岛屿式布局**：sash 不再画底色——它就是工作区岛与底栏岛之间的缝
+  // （窗口底色透出），拖拽命中区照旧。
   // 收起态连拖拽手柄一起隐藏（没有可调的东西;重开走标题栏开关）
   let bottom_sash = if model.bottom_open {
     @views.container(
       @views.empty(),
-      background=@chrome.ide_border_soft(),
       width~,
       height=@chrome.SASH_WIDTH,
       padding=0.0,
@@ -164,7 +172,7 @@ fn shell_view(
     spacing=0.0,
   ).frame(
     width=if fullscreen { side_width } else { center_width },
-    height=lower_height,
+    height=island_height,
   )
   let lower_cells : Array[@moui.View[Msg]] = []
   // sash 拖拽的宽度界限：**另一侧面板 + 两条 sash + 中心下限**之外都是
@@ -191,7 +199,7 @@ fn shell_view(
     match chrome_widths.left {
       Some(left_width) => {
         lower_cells.push(
-          ide_left_panel(model, t, left_width, lower_height).key(
+          island(ide_left_panel(model, t, left_width, island_height)).key(
             "shell-left-panel",
           ),
         )
@@ -205,14 +213,14 @@ fn shell_view(
                 ),
               )
             },
-            lower_height,
+            island_height,
           ).key("shell-left-sash"),
         )
       }
       None => ()
     }
   }
-  lower_cells.push(main_col.key("shell-main-col"))
+  lower_cells.push(island(main_col).key("shell-main-col"))
   if !fullscreen && chrome_widths.right > 0.0 {
     lower_cells.push(
       v_sash(
@@ -224,7 +232,7 @@ fn shell_view(
             ),
           )
         },
-        lower_height,
+        island_height,
       ).key("shell-right-sash"),
     )
     // 右列只有两个宿主：AI 工作台模式（PsAi）= 更改/文件双页签面板；
@@ -232,19 +240,30 @@ fn shell_view(
     // `ide_right_panel`）。AI 输入面**只有一个家**——右栏底部；底栏不再
     // 承载它，也就不再需要「停靠右栏 / 放到底栏」这对互为出口的切换钮。
     lower_cells.push(
-      (if model.right_view is RvWorkspace {
-        ai_workspace_panel(model, t, chrome_widths.right, lower_height)
-      } else {
-        ide_right_panel(model, t, chrome_widths.right, lower_height)
-      }).key("shell-right-panel"),
+      island(
+        if model.right_view is RvWorkspace {
+          ai_workspace_panel(model, t, chrome_widths.right, island_height)
+        } else {
+          ide_right_panel(model, t, chrome_widths.right, island_height)
+        },
+      ).key("shell-right-panel"),
     )
   }
   let lower_row = @views.row(lower_cells, spacing=0.0, align=Stretch).frame(
     width=side_width,
+    height=island_height,
+  )
+  // 呼吸位：岛段比整段矮上下各 ISLAND_GAP，ContainerBox 把子树垂直居中，
+  // 窗口底色从上下两条缝里透出来（岛屿悬浮感的纵向分量）。
+  let island_band = @views.container(
+    lower_row,
+    background=@chrome.studio_window_background(),
+    width=side_width,
     height=lower_height,
+    padding=0.0,
   )
   let right_side = @views.column(
-    [ide_top_bar(model, t, side_width), @chrome.hairline(), lower_row],
+    [ide_top_bar(model, t, side_width), @chrome.hairline(), island_band],
     spacing=0.0,
   ).frame(width=side_width, height=body_height)
   // VS Code 骨架终稿：**活动栏通到窗口最底边**（状态栏不再从它下方穿过，
@@ -272,8 +291,9 @@ fn shell_view(
 ///|
 /// 竖直 sash：三列之间**可拖拽的分隔区**（VS Code 口径）。
 ///
-/// - 视觉：`@chrome.SASH_WIDTH`（4pt）的竖带，底色 `@chrome.ide_border_soft`——比两侧
-///   面板略亮一档，读作「这里是分隔」，又不抢过发丝线的克制。
+/// - 视觉：**岛屿式布局**下 sash 不画任何底色——它就是两块岛之间的缝，
+///   窗口底色（`studio_window_background`，比岛面深半档）从缝里透出来，
+///   「分隔」由间隙本身表达，不再需要一条略亮的竖带。
 /// - 交互：拖拽把指针 x 经 `on_drag_x` 换算成目标宽度（界限由调用方
 ///   闭包夹取）。**绝对映射**——指针在哪面板就到哪，不需要拖拽起点状态，
 ///   来回拖也不会漂。
@@ -283,7 +303,6 @@ fn shell_view(
 fn v_sash(on_drag_x : (Double) -> Msg, height : Double) -> @moui.View[Msg] {
   @views.container(
     @views.empty(),
-    background=@chrome.ide_border_soft(),
     width=@chrome.SASH_WIDTH,
     height~,
     padding=0.0,
@@ -308,18 +327,20 @@ pub(all) struct ShellChromeWidths {
 ///|
 /// 三列宽度分配。**左/右栏宽度是用户可调的**（列间 sash 拖拽，存
 /// `model.left_width`/`right_width`，默认 = LEFTBAR/@chrome.RIGHTBAR_WIDTH）；
-/// 中心列吃剩余。分隔区是 4pt 的 sash（`@chrome.SASH_WIDTH`），预算按它显式扣。
+/// 中心列吃剩余。分隔区是 sash（`@chrome.SASH_WIDTH`，岛屿式布局下同时是
+/// 两块岛之间的透底缝），预算按它显式扣。
 ///
-/// 中心列有 320 的下限（三工作区都在这个宽度下仍然可用）。当用户宽度
-/// + 中心下限放不下时（窗口太小），**右栏紧急收缩到 232**、仍不够则
-/// **左栏让位**（返回 None）——与旧的设计稿定宽行为同构，只是把定宽
-/// 换成了用户可调宽。`right` 返回 0.0 有两种来源（用户收起 / 让位），
-/// 调用方不必区分。
+/// 中心列下限 400：底栏页签行（五个页签 + 错误计数 + 收起钮）自然宽
+/// ~370，320 的旧下限装不下它——页签会溢出中心岛右缘（岛屿式布局的
+/// 圆角裁剪把这个既有溢出暴露成了可见缺陷）。当用户宽度 + 中心下限
+/// 放不下时（窗口太小），**右栏紧急收缩到 232**、仍不够则**左栏让位**
+/// （返回 None）——与旧的设计稿定宽行为同构，只是把定宽换成了用户可调宽。
+/// `right` 返回 0.0 有两种来源（用户收起 / 让位），调用方不必区分。
 fn shell_chrome_widths(model : Model, width : Double) -> ShellChromeWidths {
   // `width` = 活动栏右侧的可用宽（调用方已扣除活动栏）。
   let sash = @chrome.SASH_WIDTH
   let usable = width.max(120.0)
-  let center_min = 320.0
+  let center_min = 400.0
   let wants_left = !(model.left_view is LeftHidden)
   let wants_right = !(model.right_view is RvHidden)
   let left_want = model.left_width.clamp(

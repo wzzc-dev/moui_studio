@@ -166,6 +166,10 @@ pub(all) enum ProjectMsg {
   FileRenameDraft(String)
   FileRenameDismiss
   SetSearchQuery(String)
+  SetSearchMatchCase(Bool)
+  SetSearchUseRegex(Bool)
+  SetSearchWholeWord(Bool)
+  SetSearchReplace(String)
   ToggleTreeCreate(String)
   SetTreeQuery(String)
   ToggleTreeGroup(String)
@@ -197,6 +201,10 @@ pub(all) struct ProjectState {
   mut tree_collapsed : Array[String]
   mut tree_create_group : String
   mut search_query : String
+  mut search_match_case : Bool
+  mut search_use_regex : Bool
+  mut search_whole_word : Bool
+  mut search_replace : String
 }
 pub fn ProjectState::new() -> Self
 

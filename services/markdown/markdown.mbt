@@ -5,9 +5,9 @@
 /// 一个显式子集，**子集外的语法一律按纯文本段落诚实降级**（不吞不猜），
 /// 这样渲染层永远能对用户展示「模型到底说了什么」。
 ///
-/// 子集：标题(1-3)/段落/无序列表/有序列表/围栏代码块/行内代码/粗体/斜体/
-/// 分隔线。逐行解析（连续普通行合并为一个段落）；行内样式不嵌套（粗体内
-/// 是纯文本）；斜体只认 `*…*`（`_…_` 会与标识符冲突，保持字面）。
+/// 子集：标题(1-3)/段落/无序列表/有序列表/围栏代码块/引用块/表格/行内代码/
+/// 粗体/斜体/分隔线。逐行解析（连续普通行合并为一个段落）；行内样式不嵌套
+/// （粗体内是纯文本）；斜体只认 `*…*`（`_…_` 会与标识符冲突，保持字面）。
 
 ///|
 /// 行内片段：段落/列表项文本的着色单元。
@@ -31,6 +31,11 @@ pub(all) enum MarkdownBlock {
   MbOrderedList(Array[Array[MarkdownInline]])
   /// 围栏代码块：语言标签（可空）+ 代码全文（含内部换行）
   MbCodeBlock(String, String)
+  /// 引用块：每个元素是一行 `> ` 后内容的行内片段序列
+  MbBlockquote(Array[Array[MarkdownInline]])
+  /// 表格：第一行是表头，其余是数据行；每格是行内片段序列
+  /// （GitHub 管道表，分隔行 `|---|---|` 只作识别不进模型）
+  MbTable(Array[Array[Array[MarkdownInline]]])
   /// 水平分隔线（--- / *** / ___，三个以上同类字符）
   MbRule
 }
@@ -153,7 +158,36 @@ pub fn parse_markdown(source : String) -> Array[MarkdownBlock] {
       }
       None => ()
     }
-    // 普通行：进段落（连续行合并；表格/引用/HTML 等**未支持语法原样保留**，
+    // 引用块：`>` 或 `> ` 起头的连续行（每行各自解析行内片段）
+    if is_quote_line(line) {
+      flush_paragraph()
+      let quote_lines : Array[Array[MarkdownInline]] = []
+      while index < count && is_quote_line(lines[index]) {
+        quote_lines.push(parse_inline(strip_quote_marker(lines[index])))
+        index = index + 1
+      }
+      blocks.push(MbBlockquote(quote_lines))
+      continue
+    }
+    // 表格：本行含 `|` 且下一行是分隔行（GitHub 管道表）
+    if index + 1 < count &&
+      line.contains("|") &&
+      is_table_separator(lines[index + 1]) {
+      flush_paragraph()
+      let rows : Array[Array[Array[MarkdownInline]]] = [parse_table_row(line)]
+      index = index + 2
+      while index < count &&
+            lines[index].contains("|") &&
+            !(fence_of(lines[index]) is Some(_)) {
+        // 分隔行不重复出现；普通含竖线的行按数据行收（诚实：收不进的
+        // 段落行不会走到这里，含竖线即视为表格延续）
+        rows.push(parse_table_row(lines[index]))
+        index = index + 1
+      }
+      blocks.push(MbTable(rows))
+      continue
+    }
+    // 普通行：进段落（连续行合并；HTML 等**未支持语法原样保留**，
     // 由行内解析降级为纯文本——诚实降级的落点）
     paragraph.push(parse_inline(line))
     index = index + 1
@@ -338,4 +372,77 @@ fn ordered_item_text(line : String) -> String? {
     return Some(buf.to_string().trim().to_owned())
   }
   None
+}
+
+///|
+/// 引用行：`>` 起头（`> ` 与 `>text` 都认——CommonMark 宽松口径）。
+fn is_quote_line(line : String) -> Bool {
+  let trimmed = line.trim().to_owned()
+  trimmed.has_prefix(">")
+}
+
+///|
+/// 剥掉一层引用标记：`> ` 或 `>`。
+fn strip_quote_marker(line : String) -> String {
+  let trimmed = line.trim().to_owned()
+  let rest = drop_chars(trimmed, 1)
+  if rest.has_prefix(" ") {
+    drop_chars(rest, 1).trim().to_owned()
+  } else {
+    rest.trim().to_owned()
+  }
+}
+
+///|
+/// 表格分隔行：格子只含 `-`、`:` 与空格，且至少有一个 `-`
+/// （`|---|:---:|`）。行首尾的 `|` 可有可无。
+fn is_table_separator(line : String) -> Bool {
+  let trimmed = line.trim().to_owned()
+  if !trimmed.contains("-") {
+    return false
+  }
+  for c in trimmed {
+    if c != '-' && c != ':' && c != '|' && c != ' ' && c != '\t' {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// 一行 → 格子序列：按 `|` 切开，去掉首尾由边界管道产生的空串，去空白。
+fn parse_table_row(line : String) -> Array[Array[MarkdownInline]] {
+  let trimmed = line.trim().to_owned()
+  let chars : Array[Char] = []
+  for c in trimmed {
+    chars.push(c)
+  }
+  // 去掉首尾边界管道（成对才去——单独的 `|` 是格子内容的一部分）
+  let mut start = 0
+  let mut end = chars.length()
+  if end > 0 && chars[0] == '|' {
+    start = 1
+  }
+  if end > start && chars[end - 1] == '|' {
+    end = end - 1
+  }
+  let cells : Array[Array[MarkdownInline]] = []
+  let buf = StringBuilder()
+  let mut index = start
+  let flush_cell = fn() {
+    let text = buf.to_string().trim().to_owned()
+    buf.reset()
+    cells.push(parse_inline(text))
+  }
+  while index < end {
+    let c = chars[index]
+    if c == '|' {
+      flush_cell()
+    } else {
+      buf.write_char(c)
+    }
+    index = index + 1
+  }
+  flush_cell()
+  cells
 }

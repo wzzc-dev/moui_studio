@@ -26,6 +26,10 @@ pub fn proposal_system_prompt() -> String
 
 pub fn proposal_user_prompt(@ir.StudioProgram, String) -> String
 
+pub fn repair_system_prompt() -> String
+
+pub fn repair_user_prompt(@ir.StudioProgram, @ir.Handler, String, String) -> String
+
 pub fn sample_drill() -> @ir.StudioProgram
 
 pub fn sample_hello() -> @ir.StudioProgram

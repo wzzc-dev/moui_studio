@@ -1885,17 +1885,17 @@ test "ai perspective walks prompt to proposal to accept with isolated sessions" 
 }
 
 ///|
-/// M4 验收：真实讲解提交预置空流式卡——分片逐段追加进当前会话的流式卡，
-/// 停止生成干净截断（后续分片被忽略），正常完成复位标志。
+/// 流式分片与干净截断（聊天路径）：分片逐段追加进当前会话的流式卡，
+/// 停止生成干净截断（后续分片被忽略）。
 /// （noop provider 不发回执：dispatch 效果由测试手动跟随，分片消息可断言。）
-test "real explanation streams chunks and stop truncates cleanly" {
+test "chat streams chunks and stop truncates cleanly" {
   let services = @services.AppServices::new()
   // 密钥掩码态会忽略 SetProviderKey 输入——测试直接展开字段
   let model = model_with_key("k")
-  // 启动流式讲解：流式卡就位（空 body）+ 标志为真
+  // 启动流式聊天：流式卡就位（空 body）+ 标志为真
   let (streaming, _effect) = @app.update_with_launch_for_test(
     model,
-    ExplainHandler,
+    ChatSubmit,
     services,
     fn(_path, _done) { () },
   )
@@ -1930,20 +1930,84 @@ test "real explanation streams chunks and stop truncates cleanly" {
     ignored.ai_sessions.current().cards[0].body,
     "第一段。第二段。",
   )
-  // 正常完成路径：RealExplanationFinished 结算流式卡并复位标志
-  // （会话切片共享可变，避免与前段别名）
-  let provisioned = model_with_key("k")
-  let (fresh_stream, _) = @app.update_with_launch_for_test(
-    provisioned,
+}
+
+///|
+/// 实测缺陷回归：「解释」是**本地确定性讲解**——没有配置任何 provider
+/// 凭据的模型同样立即得到一张**已结算**的讲解卡，内容由 IR 结构推导
+/// （含统计段与「不经过模型」声明），不再先查 key 给接通引导。
+test "explain is local, deterministic and needs no key" {
+  let services = @services.AppServices::new()
+  // initial_model 不带凭据（empty_provider_config），按钮子程序已被选中
+  let bare = @app.initial_model()
+  let (explained, _effect) = @app.update_with_launch_for_test(
+    bare,
     ExplainHandler,
     services,
     fn(_path, _done) { () },
   )
-  let done = apply(fresh_stream, RealExplanationFinished(Ok("讲完了")))
-  assert_false(done.ai_streaming)
-  // 完成即结算（全文落卡）
-  assert_true(done.ai_sessions.current().cards[0].settled)
-  assert_eq(done.ai_sessions.current().cards[0].body, "讲完了")
+  assert_false(explained.ai_busy)
+  assert_false(explained.ai_streaming)
+  assert_eq(explained.ai_sessions.current().cards.length(), 1)
+  let card = explained.ai_sessions.current().cards[0]
+  assert_true(card.kind is @ai.CardExplanation)
+  assert_true(card.settled)
+  // 内容来自 IR 推导：标题 + 步骤 + 统计 + 本地声明
+  assert_true(card.body.contains("### "))
+  assert_true(card.body.contains("本地确定性讲解"))
+  assert_eq(explained.explanation, card.body)
+  // 确定性：同样输入再次讲解逐字节相同
+  let (again, _) = @app.update_with_launch_for_test(
+    bare,
+    ExplainHandler,
+    services,
+    fn(_path, _done) { () },
+  )
+  assert_eq(again.ai_sessions.current().cards[0].body, card.body)
+}
+
+///|
+/// 实测缺陷回归：「修复」走提案校验链——提交后先落忙碌占位卡并派发
+/// provider 提交（草稿 + 诊断进 prompt），不再是「把草稿打回 IR 渲染」。
+/// 无 key 时如实给接通引导，不产任何卡。
+test "repair routes draft and diagnostic into the proposal chain" {
+  let services = @services.AppServices::new()
+  let model = model_with_key("k")
+  let (busy, _effect) = @app.update_with_launch_for_test(
+    model,
+    RepairProposal,
+    services,
+    fn(_path, _done) { () },
+  )
+  assert_true(busy.ai_busy)
+  let cards = busy.ai_sessions.current().cards
+  assert_eq(cards.length(), 1)
+  assert_true(cards[0].kind is @ai.CardPlan)
+  assert_eq(cards[0].title, "正在生成修复提案…")
+  assert_false(cards[0].settled)
+  // 回执（成功）：复用生成链 → 占位摘掉，待采纳提案 + diff 卡可审查
+  let completion = @proposals.encode_proposal(
+    @proposals.proposal_from_program(
+      @proposals.sample_hello(),
+      "修复子程序",
+      "repair handler",
+    ),
+  )
+  let done = apply(busy, RealGenerationFinished(Ok(completion)))
+  assert_false(done.ai_busy)
+  assert_true(done.pending is Some(_))
+  assert_true(done.ai_sessions.current().cards.any(c => c.kind is @ai.CardDiff))
+  // 无 key：接通引导，不出占位卡
+  let bare = @app.initial_model()
+  let (hinted, _) = @app.update_with_launch_for_test(
+    bare,
+    RepairProposal,
+    services,
+    fn(_path, _done) { () },
+  )
+  assert_false(hinted.ai_busy)
+  assert_true(hinted.prompt_error != "")
+  assert_eq(hinted.ai_sessions.current().cards.length(), 0)
 }
 
 ///|
@@ -2175,4 +2239,95 @@ test "ai center composer centers when session is empty" {
     at: 0,
   })
   assert_eq(with_card.ai_sessions.current().cards.length(), 1)
+}
+
+///|
+/// 文件内查找/替换（H2）消息流：⌘F 从选区种子 → 查询变更游标归零 →
+/// FindNext 钉选区并环绕 → 单处替换替换点继续 → 全部替换写回草稿。
+test "find and replace message flow" {
+  let model = apply(@app.initial_model(), SelectHandler("按钮@on_click"))
+  // 种子：先造一个选区（EditCode 直接写草稿后给选区）
+  let drafted = apply(
+    model,
+    EditCode(
+      "设置文本(\"显示\", \"你好\")\n设置文本(\"显示\", \"你好\")",
+    ),
+  )
+  let selected = {
+    ..drafted,
+    code_ui: { ..drafted.code_ui, selection: Some({ start: 12, end: 14, }), },
+  }
+  // ⌘F：开条 + 查询种子 = 选区文本
+  let opened = apply(selected, FindOpen)
+  assert_true(opened.code_ui.find_open)
+  assert_eq(opened.code_ui.find_query, "你好")
+  // 查询变更 → 游标归零；FindNext 钉第一个命中
+  let queried = apply(opened, FindQueryChanged("显示"))
+  assert_eq(queried.code_ui.find_current, -1)
+  let first = apply(queried, FindNext)
+  assert_eq(first.code_ui.find_current, 0)
+  guard first.code_ui.selection is Some(sel1) else { fail("no selection") }
+  // 第一处「显示」在 设置文本(" 之后的 [6, 8)
+  assert_eq(sel1.start, 6)
+  assert_eq(sel1.end, 8)
+  // 继续下一个 → 第二处；再走一次 → 环绕回第一处
+  let second = apply(first, FindNext)
+  assert_eq(second.code_ui.find_current, 1)
+  let wrapped = apply(second, FindNext)
+  assert_eq(wrapped.code_ui.find_current, 0)
+  let prev = apply(wrapped, FindPrev)
+  assert_eq(prev.code_ui.find_current, 1)
+  // 无命中的查询 → 游标 -1
+  let none = apply(queried, FindQueryChanged("不存在"))
+  let stepped = apply(none, FindNext)
+  assert_eq(stepped.code_ui.find_current, -1)
+  // 单处替换：替换当前命中并继续定位（替换点之后的第一处）
+  let with_replace = apply(second, FindReplaceChanged("隐藏"))
+  let replaced = apply(with_replace, FindReplaceCurrent)
+  // 当前命中（第二处「显示」）被替换为「隐藏」，另一处原样保留
+  assert_eq(
+    replaced.code_draft,
+    "设置文本(\"显示\", \"你好\")\n设置文本(\"隐藏\", \"你好\")",
+  )
+  // 替换后定位到剩余的第一处（环绕回开头那处）
+  assert_eq(replaced.code_ui.find_current, 0)
+  // 全部替换：剩余命中清零，草稿更新且诊断重算（无语法错误）
+  let all = apply(with_replace, FindReplaceAll)
+  assert_false(all.code_draft.contains("显示"))
+  assert_eq(all.code_error, "")
+  assert_eq(all.code_ui.find_current, -1)
+  // 关闭：条收起、替换行一并收起
+  let expanded = apply(all, FindToggleReplaceRow)
+  assert_true(expanded.code_ui.find_replace_open)
+  let closed = apply(expanded, FindClose)
+  assert_false(closed.code_ui.find_open)
+  assert_false(closed.code_ui.find_replace_open)
+}
+
+///|
+/// 补全（H3）消息流：打字自动触发（前缀过滤 + 选中归 0）→ Enter/Tab
+/// 采纳 insert_text 模板（光标落 `()` 内）→ 词外自动收起。
+test "completion auto trigger and template accept" {
+  let model = apply(@app.initial_model(), SelectHandler("按钮@on_click"))
+  // 敲入「随机」：自动弹层，zh 语言下随机数候选带调用模板
+  let typed = apply(model, EditCode("随机"))
+  assert_true(typed.code_ui.completion_open)
+  assert_true(typed.code_ui.completions.length() > 0)
+  assert_eq(typed.code_ui.completions[0].label, "随机数")
+  assert_eq(typed.code_ui.completions[0].insert_text, "随机数()")
+  assert_eq(typed.code_ui.completions[0].detail, "函数")
+  // 键盘采纳：insert_text 替换光标词（「随机」→「随机数()」），光标在括号内
+  let accepted = apply(typed, CompletionAcceptSelected)
+  assert_eq(accepted.code_draft, "随机数()")
+  assert_eq(accepted.code_ui.caret, 4)
+  assert_false(accepted.code_ui.completion_open)
+  // 移到词外（括号后空格）→ 弹层自动收起
+  let spaced = apply(accepted, EditCode("随机数( "))
+  assert_false(spaced.code_ui.completion_open)
+  // 点击采纳路径：label 找回补全项
+  let retyped = apply(model, EditCode("随"))
+  assert_true(retyped.code_ui.completion_open)
+  let clicked = apply(retyped, CompletionAcceptLabel("随机数"))
+  assert_eq(clicked.code_draft, "随机数()")
+  assert_eq(clicked.code_ui.caret, 4)
 }

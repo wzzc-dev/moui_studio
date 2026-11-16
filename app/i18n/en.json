@@ -884,6 +884,24 @@
     "app.plugin.manager.pick_source": "Select plugin directory",
     "app.plugin.manager.open_hint": "管理已安装的插件（安装 / 卸载 / 详情）",
     "app.confirm.uninstall_plugin": "卸载插件 {a}？其目录将被删除。",
-    "app.command.group.plugin": "插件"
+    "app.command.group.plugin": "插件",
+    "app.ai.busy.repair": "Generating repair proposal…",
+    "app.code.find": "Find",
+    "app.code.replace": "Replace",
+    "app.code.replace.all": "Replace All",
+    "app.code.find.prev": "Previous",
+    "app.code.find.next": "Next",
+    "app.code.find.none": "No matches",
+    "app.code.find.close": "Close find (Esc)",
+    "app.code.comment.toggle": "Toggle line comment",
+    "app.search.case": "Match case",
+    "app.search.regex": "Regex",
+    "app.search.word": "Whole word",
+    "app.search.replace.all": "Replace all",
+    "app.search.replace.hint": "Replace skips open files",
+    "app.md.preview": "Preview",
+    "app.md.edit": "Edit",
+    "app.file.save.all": "Save all",
+    "app.command.code.restore": "Normalize to DSL (rewrites draft)"
   }
 }

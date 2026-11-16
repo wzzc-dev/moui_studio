@@ -12,10 +12,20 @@ pub(all) struct CodeUiState {
   mut selection : @core.TextRange?
   /// 「行号槽 / IR 竖尺 ↔ 编辑面」同步滚动的唯一事实。
   mut scroll : @geometry.Point
-  /// 补全弹层候选词（由壳 TriggerCompletion 计算后回写）。
-  mut completions : Array[String]
+  /// 补全弹层候选（结构化：label/insert_text/detail，由壳
+  /// TriggerCompletion 计算后回写）。
+  mut completions : Array[@code_editor.CodeCompletionItem]
   /// 补全弹层是否展开。
   mut completion_open : Bool
+  /// 键盘导航的选中下标（↑↓ 移动，Enter/Tab 采纳）。
+  mut completion_selected : Int32
+  /// 文件内查找/替换（切片 H2）：查找条开合、查询/替换草稿、当前命中
+  /// 游标（-1 = 无命中）。匹配集由壳按 code_draft 现算，这里只存游标。
+  mut find_open : Bool
+  mut find_replace_open : Bool
+  mut find_query : String
+  mut find_replace : String
+  mut find_current : Int32
 }
 
 ///|
@@ -26,6 +36,12 @@ pub fn CodeUiState::new() -> CodeUiState {
     scroll: @geometry.Point::new(x=0.0, y=0.0),
     completions: [],
     completion_open: false,
+    completion_selected: 0,
+    find_open: false,
+    find_replace_open: false,
+    find_query: "",
+    find_replace: "",
+    find_current: -1,
   }
 }
 
@@ -35,12 +51,29 @@ pub(all) enum CodeUiMsg {
   CaretMoved(Int32, @core.TextRange?)
   Scrolled(Double)
   DismissCompletion
-  /// 内部回写：壳 TriggerCompletion 算完候选词后落进切片。
-  SetCompletions(Array[String])
+  /// 内部回写：壳 TriggerCompletion 算完候选后落进切片（选中归 0）。
+  SetCompletions(Array[@code_editor.CodeCompletionItem])
+  /// 键盘导航移动选中（带符号步长，边界夹取）。
+  CompletionMove(Int32)
   /// 采纳补全后的 UI 结果：推进光标、清选区、关弹层（代码草稿由壳回写）。
   ApplyCompletion(Int32)
   /// 跳到声明/问题行的 UI 结果：钉光标、清选区、滚动对齐（目标由壳算）。
   GoToLine(Int32, Double)
+  // ── 文件内查找/替换（H2）────────────────────────────────────
+  /// ⌘F 打开查找条：query 由壳从选区种子（无选区 = 空串）。
+  FindOpened(String)
+  /// 关闭查找条（Esc / ✕）：替换行一并收起。
+  FindClosed
+  /// 查询草稿变更：游标归零（命中集由壳按新查询现算）。
+  FindQuerySet(String)
+  /// 替换草稿变更。
+  FindReplaceSet(String)
+  /// 展开/收起替换行。
+  FindReplaceRow(Bool)
+  /// 游标回写（壳算完下一个/上一个命中后）。
+  FindCurrentSet(Int32)
+  /// 命中定位的 UI 结果：钉选区（= 命中区间）并把滚动对到该行。
+  FindSelection(Int32, Int32, Double)
 }
 
 ///|
@@ -53,9 +86,30 @@ pub fn update_code_ui(
   match msg {
     CaretMoved(caret, selection) => ({ ..state, caret, selection, }, none)
     Scrolled(y) => ({ ..state, scroll: @geometry.Point::new(x=0.0, y~), }, none)
-    DismissCompletion => ({ ..state, completion_open: false, }, none)
+    DismissCompletion =>
+      ({ ..state, completion_open: false, completion_selected: 0, }, none)
     SetCompletions(candidates) =>
-      ({ ..state, completions: candidates, completion_open: true, }, none)
+      (
+        {
+          ..state,
+          completions: candidates,
+          completion_open: true,
+          completion_selected: 0,
+        },
+        none,
+      )
+    CompletionMove(delta) => {
+      let total = state.completions.length()
+      if total == 0 {
+        (state, none)
+      } else {
+        let moved = (state.completion_selected + delta).clamp(
+          min=0,
+          max=total - 1,
+        )
+        ({ ..state, completion_selected: moved, }, none)
+      }
+    }
     ApplyCompletion(caret) =>
       ({ ..state, caret, selection: None, completion_open: false, }, none)
     GoToLine(caret, scroll_y) =>
@@ -64,6 +118,25 @@ pub fn update_code_ui(
           ..state,
           caret,
           selection: None,
+          scroll: @geometry.Point::new(x=0.0, y=scroll_y),
+        },
+        none,
+      )
+    FindOpened(seed) =>
+      ({ ..state, find_open: true, find_query: seed, find_current: -1, }, none)
+    FindClosed =>
+      ({ ..state, find_open: false, find_replace_open: false, }, none)
+    FindQuerySet(query) =>
+      ({ ..state, find_query: query, find_current: -1, }, none)
+    FindReplaceSet(text) => ({ ..state, find_replace: text, }, none)
+    FindReplaceRow(open) => ({ ..state, find_replace_open: open, }, none)
+    FindCurrentSet(index) => ({ ..state, find_current: index, }, none)
+    FindSelection(start, end, scroll_y) =>
+      (
+        {
+          ..state,
+          caret: end,
+          selection: Some({ start, end, }),
           scroll: @geometry.Point::new(x=0.0, y=scroll_y),
         },
         none,

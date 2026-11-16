@@ -404,12 +404,40 @@ fn json_as_font(value : Json) -> @core.FontSpec? {
           }
         _ => @core.Normal
       }
+      // line_height/letter_spacing 以 JSON null 或数字编码,缺省即 None;
+      // features 是 [{tag, value}…],与 ToJson 的字段名保持一致。
+      let line_height = json_number_field(fields, "line_height")
+      let letter_spacing = json_number_field(fields, "letter_spacing")
+      let features : Array[@core.FontFeature] = []
+      let feature_items = match fields.get("features") {
+        Some(Array(items)) => items
+        _ => []
+      }
+      for item in feature_items {
+        match item {
+          Object(feature_fields) => {
+            let tag = json_string_field(feature_fields, "tag")
+            let value = match feature_fields.get("value") {
+              Some(Number(n, ..)) => n.to_int()
+              _ => 1
+            }
+            match tag {
+              Some(tag) => features.push(@core.FontFeature::{ tag, value, })
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
       Some(@core.FontSpec::{
         families: { families, },
         size,
         weight,
         style,
         variations: [],
+        line_height,
+        letter_spacing,
+        features,
       })
     }
     _ => None

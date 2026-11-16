@@ -16,12 +16,6 @@ pub fn proposal_system_prompt() -> String {
 }
 
 ///|
-/// 讲解 system prompt（真实 provider 的「解释这个程序」）。
-pub fn explanation_system_prompt() -> String {
-  "You explain a MoUI Studio program to a beginner in Chinese or English (match the source). Walk through it step by step in plain words: what each statement does, why the order matters, and what the user can try changing. Never rewrite the program; only explain."
-}
-
-///|
 /// 纯聊天 system prompt（G1）：简短、跟随用户语言、可含 markdown。
 pub fn chat_system_prompt() -> String {
   "You are the built-in assistant of MoUI Studio, a visual programming IDE. Answer briefly and helpfully in the user's language (Chinese or English). Markdown is allowed. You are chatting, not generating proposals: never emit structured proposal JSON."
@@ -524,6 +518,14 @@ pub fn update_with_services(
           if query == "" {
             (model, @moui.Effect::none())
           } else {
+            let options : SearchOptions = {
+              match_case: model.project_state.search_match_case,
+              use_regex: model.project_state.search_use_regex,
+              whole_word: model.project_state.search_whole_word,
+            }
+            // 正则即时校验：非法模式不发起搜索，提示进通知条
+            let invalid = validate_search_pattern(query, options)
+            let skip_run = invalid is Some(_)
             // 目标 = 扫描树里的文本文件（.mbt/.md）,来自扫描缓存不重走树
             let targets : Array[String] = []
             for pkg in project.scanned.packages {
@@ -538,8 +540,12 @@ pub fn update_with_services(
                 }
               }
             }
-            if targets.is_empty() {
-              (model, @moui.Effect::none())
+            if targets.is_empty() || skip_run {
+              let message = match invalid {
+                Some(text) => text
+                None => ""
+              }
+              (with_notice(model, message, skip_run), @moui.Effect::none())
             } else {
               (
                 { ..model, search_busy: true, },
@@ -549,6 +555,7 @@ pub fn update_with_services(
                     project.root,
                     targets,
                     query~,
+                    options~,
                   ).start(r => emit(SearchFinished(r)))
                 }),
               )
@@ -565,6 +572,95 @@ pub fn update_with_services(
           )
         Failure(_) | Cancelled =>
           ({ ..model, search_busy: false, }, @moui.Effect::none())
+      }
+    // 全部替换（H6）：已打开的 FileDoc 跳过（缓冲区是真源——直接写盘
+    // 会被下次保存覆盖，等于静默丢用户改动）；回执进通知条。
+    ReplaceAllRun =>
+      match active_project_of(model) {
+        None => (model, @moui.Effect::none())
+        Some(project) => {
+          let query = model.project_state.search_query.trim().to_owned()
+          let replacement = model.project_state.search_replace
+          if query == "" || replacement == "" {
+            (model, @moui.Effect::none())
+          } else {
+            let options : SearchOptions = {
+              match_case: model.project_state.search_match_case,
+              use_regex: model.project_state.search_use_regex,
+              whole_word: model.project_state.search_whole_word,
+            }
+            let invalid = validate_search_pattern(query, options)
+            let skip_run = invalid is Some(_)
+            let targets : Array[String] = []
+            for pkg in project.scanned.packages {
+              for name in pkg.files {
+                let rel = if pkg.rel_path == "" {
+                  name
+                } else {
+                  "\{pkg.rel_path}/\{name}"
+                }
+                if rel.has_suffix(".mbt") || rel.has_suffix(".md") {
+                  targets.push(rel)
+                }
+              }
+            }
+            // 已打开的文件文档 = 缓冲区是真源——全部跳过
+            let skip_rel : Array[String] = []
+            for entry in model.workbench.docs.entries {
+              if entry.doc.kind is FileDoc {
+                skip_rel.push(entry.doc.resource)
+              }
+            }
+            if targets.is_empty() || skip_run {
+              let message = match invalid {
+                Some(text) => text
+                None => ""
+              }
+              (with_notice(model, message, skip_run), @moui.Effect::none())
+            } else {
+              (
+                { ..model, search_busy: true, },
+                @moui.Effect::dispatch(emit => {
+                  let _ = project_replace_task(
+                    services.files(),
+                    project.root,
+                    targets,
+                    query~,
+                    replacement~,
+                    options~,
+                    skip_rel~,
+                  ).start(r => emit(SearchReplaceFinished(r)))
+                }),
+              )
+            }
+          }
+        }
+      }
+    SearchReplaceFinished(result) =>
+      match result {
+        Success(outcome) => {
+          let text = if outcome.replaced_count > 0 {
+            "已替换 \{outcome.replaced_count} 处（\{outcome.replaced_files.length()} 个文件）"
+          } else {
+            "没有可替换的命中"
+          }
+          let text = if outcome.skipped.length() > 0 {
+            text +
+            "；已打开的 \{outcome.skipped.length()} 个文件被跳过"
+          } else {
+            text
+          }
+          (
+            with_notice(model, text, outcome.skipped.length() > 0),
+            @moui.Effect::none(),
+          )
+        }
+        Failure(service_error) =>
+          (
+            with_notice(model, "替换失败：\{service_error.message}", true),
+            @moui.Effect::none(),
+          )
+        Cancelled => ({ ..model, search_busy: false, }, @moui.Effect::none())
       }
     SearchHitClicked(rel) => {
       // 跳转 = 切到代码工作区 + 打开该文件（选中态相同则免重复读——
@@ -2476,9 +2572,9 @@ pub fn program(
         | RunArtifact(_)
         | ArtifactActionDone(_)
         | GenerateProposal
+        | RepairProposal
         | RealGenerationFinished(_)
         | ExplainHandler
-        | RealExplanationFinished(_)
         | ChatSubmit
         | RealChatFinished(_)
         | SwitchLanguage
@@ -2754,9 +2850,48 @@ fn update_with_provider(
       apply_locale(next.language.tag())
       (next, @moui.Effect::none())
     }
-    // AI 提交无 key 的统一引导：prompt_error 走 composer 下方红字，
-    // 不弹卡不占转录——配置凭据是表单动作，不是对话内容。
+    // 解释 = **本地确定性讲解**：讲解文本由 IR 结构直接推导（@explain
+    // 纯函数，见 domain/explain），不经过模型、不读取 provider 凭据——
+    // Web / 未配置密钥同样可用。修复实测缺陷：旧实现名义上是「本地确定性
+    // 讲解」，实际第一行就先查 key，没配密钥只会得到一条接通引导。
+    // 产出落两处：转录卡（markdown，立即结算——没有网络回执可等）与
+    // model.explanation（decision bar 读数）。
     ExplainHandler =>
+      match current_handler(model) {
+        None => (model, @moui.Effect::none())
+        Some(handler) => {
+          let lang = match model.language {
+            ZhHans => @explain.Zh
+            En => @explain.En
+          }
+          let explanation = @explain.explain_handler(
+            model.program,
+            handler,
+            lang,
+          )
+          let carded = push_ai_card({ ..model, prompt_error: "", }, AiCard::{
+            kind: CardExplanation,
+            title: text(translator(model), "app.ai.card.explain"),
+            body: explanation,
+            steps: [],
+            steps_done: 0,
+            progress: 0,
+            diff_lines: [],
+            code_blocks: [],
+            settled: true,
+            settled_note: "",
+            seq: 0,
+            at: 0,
+          })
+          (follow_transcript({ ..carded, explanation, }), @moui.Effect::none())
+        }
+      }
+    // 修复 = **可审查的 AI 修复提案**：把当前草稿 + 语法诊断交给 provider，
+    // 走与生成同一条提案校验链（JSON 提案 → 校验 → 待采纳 diff 卡，
+    // 采纳/拒绝由人决定）。修复实测缺陷：旧实现把「修复」路由到
+    // RestoreCodeDraft——只是把草稿打回 IR 规范渲染（丢手改），从未产出
+    // 任何可审查的提案。没有凭据时如实给接通引导（同生成路径）。
+    RepairProposal =>
       if !model.ai_available || model.ai_ui.provider_key == "" {
         (
           {
@@ -2769,28 +2904,44 @@ fn update_with_provider(
         match current_handler(model) {
           None => (model, @moui.Effect::none())
           Some(handler) => {
-            // 流式卡预置：分片经 StreamChunk 追加进它（与旧假路径同一卡流）
-            let streaming = push_streaming_card(
-              { ..model, explanation: "", ai_busy: true, ai_streaming: true, },
-              text(translator(model), "app.ai.card.explain"),
+            // 忙碌占位卡与生成同款（回执到达由 drop_ai_busy_card 摘掉），
+            // 标题区分来源——审计上「生成」与「修复」可分辨。
+            let busy = push_ai_card(
+              { ..model, prompt_error: "", ai_busy: true, },
+              AiCard::{
+                kind: @ai.CardPlan,
+                title: text(translator(model), "app.ai.busy.repair"),
+                body: "",
+                steps: [],
+                steps_done: 0,
+                progress: 0,
+                diff_lines: [],
+                code_blocks: [],
+                settled: false,
+                settled_note: "",
+                seq: 0,
+                at: 0,
+              },
             )
             (
-              streaming,
+              busy,
               @moui.Effect::dispatch(emit => {
-                // 讲解是纯文本：不带 JSON mode
                 submit(
                   provider_spec(
                     model,
-                    system=explanation_system_prompt(),
-                    prompt=@studio_lang.render_handler(
+                    system=@proposals.repair_system_prompt(),
+                    prompt=@proposals.repair_user_prompt(
+                      model.program,
                       handler,
-                      model.language.dsl_language(),
+                      model.code_draft,
+                      model.code_error,
                     ),
                     history=[],
-                    json_mode=false,
-                    on_chunk=Some(chunk => emit(StreamChunk(chunk))),
+                    json_mode=true,
+                    on_chunk=None,
                   ),
-                  result => emit(RealExplanationFinished(result)),
+                  // 回执复用生成的落卡链：校验 → 待采纳 diff 卡
+                  result => emit(RealGenerationFinished(result)),
                 )
               }),
             )

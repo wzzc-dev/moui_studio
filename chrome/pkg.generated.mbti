@@ -13,6 +13,10 @@ pub const FIELD_HEIGHT : Double = 26.0
 
 pub const ICONBAR_WIDTH : Double = 34.0
 
+pub const ISLAND_GAP : Double = 6.0
+
+pub const ISLAND_RADIUS : Double = 12.0
+
 pub const LABEL_WIDTH_SAFETY : Double = 0.95
 
 pub const LEFTBAR_MAX_WIDTH : Double = 480.0
@@ -37,7 +41,7 @@ pub const RIGHTBAR_MIN_WIDTH : Double = 200.0
 
 pub const RIGHTBAR_WIDTH : Double = 340.0
 
-pub const SASH_WIDTH : Double = 4.0
+pub const SASH_WIDTH : Double = 10.0
 
 pub const SECTION_HEAD_HEIGHT : Double = 22.0
 
@@ -91,13 +95,19 @@ pub fn chip_label_width(String) -> Double
 
 pub fn code_comment_color() -> @core.Color
 
+pub fn code_current_line_tint() -> @core.Color
+
 pub fn code_error_line_tint() -> @core.Color
 
 pub fn code_function_color() -> @core.Color
 
+pub fn code_indent_guide_tint() -> @core.Color
+
 pub fn code_keyword_color() -> @core.Color
 
 pub fn code_number_color() -> @core.Color
+
+pub fn code_occurrence_tint() -> @core.Color
 
 pub fn code_plain_color() -> @core.Color
 

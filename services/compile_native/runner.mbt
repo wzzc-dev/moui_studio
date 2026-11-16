@@ -138,6 +138,58 @@ pub async fn compile_project(
 }
 
 ///|
+/// Skia 预构建缓存的共享目录（工作根下，跨 bundle / 跨编译复用；
+/// clean_test_tree 只清 `-test/` 子树，共享缓存不受影响）。
+fn skia_shared_cache_dir() -> String {
+  "\{default_work_root()}/skia-shared/moui_skia/.skia-cache"
+}
+
+///|
+/// bundle 里 moui_skia 的预构建缓存目录（moon update 拉依赖时生成）。
+fn skia_bundle_cache_dir(root : String) -> String {
+  "\{root}/.mooncakes/wzzc-dev/moui_skia/.skia-cache"
+}
+
+///|
+/// 递归**合并**复制（源不存在空操作；同名文件按源覆盖；版本目录只增
+/// 不删——缓存按精确版本目录命中，陈旧版本只是占磁盘不碍事）。
+fn merge_dir(src : String, dst : String) -> Unit raise {
+  if !@x/fs.path_exists(src) || !@x/fs.is_dir(src) {
+    return
+  }
+  @x/fs.create_dir(dst) catch {
+    _ => ()
+  }
+  for name in @x/fs.read_dir(src) {
+    let s = "\{src}/\{name}"
+    let d = "\{dst}/\{name}"
+    if @x/fs.is_dir(s) {
+      merge_dir(s, d)
+    } else if @x/fs.is_file(s) {
+      @x/fs.write_bytes_to_file(d, @x/fs.read_file_to_bytes(s)) catch {
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
+/// 共享缓存 → bundle（编译前调用；共享缓存不存在时空操作）。
+fn seed_skia_cache(root : String) -> Unit {
+  merge_dir(skia_shared_cache_dir(), skia_bundle_cache_dir(root)) catch {
+    _ => ()
+  }
+}
+
+///|
+/// bundle → 共享缓存（编译成功后调用；把刚下载的 46MB 留给下一次）。
+fn harvest_skia_cache(root : String) -> Unit {
+  merge_dir(skia_bundle_cache_dir(root), skia_shared_cache_dir()) catch {
+    _ => ()
+  }
+}
+
+///|
 /// 在已落盘的 bundle 目录里执行工具链（可独立单测：注入一个坏源码即可
 /// 验证「moon check 失败 → 结构化诊断」）。
 ///
@@ -158,6 +210,11 @@ pub async fn compile_bundle_at(
     return Ok(failed_report("update", update_code, update_output, root, ""))
   }
   report_progress(on_progress, @export.CompileUpdate, false)
+  // 1b) Skia 预构建缓存共享：每个 bundle 的 .mooncakes 都有独立的
+  // moui_skia 缓存——46MB 的 Skia 压缩包+解包产物每个 bundle 重下一次
+  // （实测一次下载 ~20 分钟）。moon update 之后把工作根下的共享缓存
+  // 合并进 bundle（命中即秒过），编译成功后反向回种供后续复用。
+  seed_skia_cache(root)
   // 2) moon check --target native：编译诊断的第一现场
   report_progress(on_progress, @export.CompileCheck, true)
   let (check_code, check_output) = run_tool(
@@ -259,6 +316,9 @@ pub async fn compile_bundle_at(
     work_root: root,
   }
   report_progress(on_progress, @export.CompileCollect, false)
+  // 回种：本 bundle 刚下载/解包的缓存并入共享目录（后续 bundle / 下一次
+  // 编译命中即跳过下载）
+  harvest_skia_cache(root)
   Ok(report)
 }
 

@@ -599,13 +599,55 @@ fn update_shell_msgs(model : Model, msg : Msg) -> (Model, @moui.Effect[Msg])? {
       } else {
         Some(goto_problem_program(model, key, line))
       }
-    EditCode(source) =>
-      Some(
-        (
-          with_draft_diagnostics({ ..model, code_draft: source, }),
-          @moui.Effect::none(),
-        ),
-      )
+    // .md 编辑/预览切换（H7）：rel 在表里 = 预览态（纯界面态）。
+    ToggleMarkdownPreview(rel) => {
+      let next = if model.markdown_preview.contains(rel) {
+        let kept : Array[String] = []
+        for item in model.markdown_preview {
+          if item != rel {
+            kept.push(item)
+          }
+        }
+        { ..model, markdown_preview: kept, }
+      } else {
+        { ..model, markdown_preview: model.markdown_preview + [rel], }
+      }
+      Some((next, @moui.Effect::none()))
+    }
+    EditCode(source) => {
+      let drafted = with_draft_diagnostics({ ..model, code_draft: source, })
+      // 自动补全（H3）：光标停在词上时随打字重算候选并展开弹层；
+      // 词外（空格/括号后）自动收起。纯界面态，候选走切片回写。
+      let (word, _) = @code.word_at_caret(source, drafted.code_ui.caret)
+      let next = if word == "" {
+        let (closed, _) = code_ui_scope().update(
+          drafted,
+          @code.DismissCompletion,
+        )
+        closed
+      } else {
+        let items = @code.completion_items_for(
+          drafted.language.dsl_language(),
+          drafted.program.controls,
+          source,
+          word,
+        )
+        if items.length() > 0 {
+          let (opened, _) = code_ui_scope().update(
+            drafted,
+            @code.SetCompletions(items),
+          )
+          opened
+        } else {
+          let (closed, _) = code_ui_scope().update(
+            drafted,
+            @code.DismissCompletion,
+          )
+          closed
+        }
+      }
+      Some((next, @moui.Effect::none()))
+    }
     // 编辑器光标/选区/滚动（EditorCaretMoved/EditorScrolled）已并入
     // plugins/code 的 CodeUiState 切片（CodeUiOp 委托）。
     // notice 的消费入口也走同一漏斗（非空文本补推 toast）——settings

@@ -1078,27 +1078,18 @@ fn[Msg] composer(
   t : @i18n.Translator,
   width : Double,
 ) -> @moui.View[Msg] {
-  if !p.available {
-    let total = composer_height(width) + context_chips_height(width)
-    let box_width = (width - 16.0).max(120.0)
-    return @views.container(
-      @views.center(
-        @views.text(
-          t.translate("app.ai.unavailable"),
-          theme=@chrome.studio_theme(),
-          width=(box_width - 24.0).max(80.0),
-          height=16.0,
-        ).foreground(@chrome.ide_text_muted()),
-        width=box_width,
-        height=composer_height(width),
-      ),
-      background=@chrome.ide_panel(),
-      width=box_width,
-      height=total,
-      padding=0.0,
-    )
-  }
-  let mode_cells : Array[@moui.View[Msg]] = if p.picker_open {
+  // Web（available=false）不再整体隐藏输入条：「解释」是**本地确定性
+  // 讲解**（@explain 纯函数，不经网络、不读凭据），Web 上同样可用。
+  // 模式段只给解释——provider 模式（修改/生成/修复/聊天）在 Web 没有
+  // HTTP 通道，发出去只会得到如实的接通引导，不给死按钮。模型芯片的
+  // `!p.available` 分支照旧显示「AI 需要 native 版本」。
+  let mode_cells : Array[@moui.View[Msg]] = if !p.available {
+    if p.picker_open {
+      [composer_mode_chip(p, t, ComposeExplain, "app.ai.mode.explain")]
+    } else {
+      [composer_mode_dropdown(p, t)]
+    }
+  } else if p.picker_open {
     [
       composer_mode_chip(p, t, ComposeEdit, "app.ai.mode.edit"),
       composer_mode_chip(p, t, ComposeGenerate, "app.ai.mode.generate"),

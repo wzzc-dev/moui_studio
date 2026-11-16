@@ -255,8 +255,6 @@ pub fn encode_project_store(Model) -> String
 
 pub fn error_message(@moui_i18n.Translator, @studio_lang.LangError) -> String
 
-pub fn explanation_system_prompt() -> String
-
 pub fn explorer_child_dirs_for_test(Array[@wzzc-dev/moui_studio/services/project.ScannedDir], String) -> Array[@wzzc-dev/moui_studio/services/project.ScannedDir]
 
 pub fn explorer_clamp_scroll_y(Int32, Double, Double) -> Double
@@ -465,7 +463,9 @@ pub fn project_index_of_tree_rel(Model, String) -> Int32?
 
 pub fn project_record_from_source(@wzzc-dev/moui_studio/services/project.ProjectSource) -> Result[@wzzc-dev/moui_studio/plugins/project.ProjectRecord, String]
 
-pub fn project_search_task(@services.FileServices, String, Array[String], query~ : String) -> @services.ServiceTask[Array[SearchHit]]
+pub fn project_replace_task(@services.FileServices, String, Array[String], query~ : String, replacement~ : String, options~ : SearchOptions, skip_rel? : Array[String]) -> @services.ServiceTask[SearchReplaceOutcome]
+
+pub fn project_search_task(@services.FileServices, String, Array[String], query~ : String, options? : SearchOptions) -> @services.ServiceTask[Array[SearchHit]]
 
 pub fn prop_color(String) -> @core.Color?
 
@@ -507,7 +507,13 @@ pub fn same_category(@wzzc-dev/moui_studio/domain/blocks.BlockCategory, @wzzc-de
 
 pub fn script_origin_of(Model, @ir.Handler) -> @wzzc-dev/moui_studio/plugins/blocks.ScriptOrigin
 
+pub fn search_line_preview(String, String, String, SearchOptions) -> String?
+
+pub fn search_line_spans(String, String, SearchOptions) -> Array[(Int32, Int32)]
+
 pub fn search_pane(Model, @moui_i18n.Translator, Double, Double) -> @core.View[Msg]
+
+pub fn search_replace_line(String, String, String, SearchOptions) -> String
 
 pub fn seed_code_draft(Model) -> Model
 
@@ -626,6 +632,8 @@ pub fn update_with_services(Model, Msg, @services.AppServices, pty? : @kernel.Pt
 pub fn upsert_project(Array[@wzzc-dev/moui_studio/plugins/project.ProjectRecord], @wzzc-dev/moui_studio/plugins/project.ProjectRecord) -> (Array[@wzzc-dev/moui_studio/plugins/project.ProjectRecord], Int32)
 
 pub fn valid_new_file_rel(String) -> Bool
+
+pub fn validate_search_pattern(String, SearchOptions) -> String?
 
 pub fn view(Model) -> @core.View[Msg]
 
@@ -892,6 +900,7 @@ pub(all) struct Model {
   breakpoints : Array[Int32]
   search_hits : Array[SearchHit]
   search_busy : Bool
+  markdown_preview : Array[String]
   last_build : @build.BuildReport?
   build_busy : Bool
   preview_write : PreviewWriteState?
@@ -956,6 +965,9 @@ pub(all) enum Msg {
   RunToBreakpoint
   SearchRun
   SearchFinished(@services.ServiceTaskResult[Array[SearchHit]])
+  ReplaceAllRun
+  SearchReplaceFinished(@services.ServiceTaskResult[SearchReplaceOutcome])
+  ToggleMarkdownPreview(String)
   SearchHitClicked(String)
   CodeProjectSaved(@services.ServiceTaskResult[Unit])
   SetMode(Mode)
@@ -985,8 +997,19 @@ pub(all) enum Msg {
   EditCode(String)
   RuntimeRefresh
   TriggerCompletion
-  ApplyCompletion(String)
+  CompletionAcceptSelected
+  CompletionAcceptLabel(String)
   JumpToDeclaration
+  FindOpen
+  FindClose
+  FindNext
+  FindPrev
+  FindQueryChanged(String)
+  FindReplaceChanged(String)
+  FindToggleReplaceRow
+  FindReplaceCurrent
+  FindReplaceAll
+  ToggleLineComment
   CodeUiOp(@code.CodeUiMsg)
   RequestConfirm(ConfirmKind)
   ConfirmAccepted
@@ -998,7 +1021,7 @@ pub(all) enum Msg {
   ChatSubmit
   RealChatFinished(Result[String, String])
   ExplainHandler
-  RealExplanationFinished(Result[String, String])
+  RepairProposal
   LanguageLoaded(String)
   EditBlock(String)
   CommitBlock
@@ -1321,6 +1344,18 @@ pub(all) struct SearchHit {
   rel : String
   line : Int32
   preview : String
+}
+
+pub(all) struct SearchOptions {
+  match_case : Bool
+  use_regex : Bool
+  whole_word : Bool
+}
+
+pub(all) struct SearchReplaceOutcome {
+  replaced_files : Array[String]
+  replaced_count : Int32
+  skipped : Array[String]
 }
 
 pub(all) struct ShellChromeWidths {

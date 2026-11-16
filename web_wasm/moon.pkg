@@ -8,6 +8,7 @@ import {
   "wzzc-dev/moui_studio/app" @studio_app,
   "wzzc-dev/moui_studio/services/plugin_runtime_web",
   "wzzc-dev/moui_studio/kernel/plugin_contract",
+  "wzzc-dev/moui_studio/services/model_provider" @provider,
 }
 
 supported_targets = "wasm-gc"
@@ -27,6 +28,7 @@ options(
         "studio_push_contributions",
         "studio_plugins_changed",
         "studio_reload_plugins",
+        "studio_provider_complete",
       ],
     },
   },

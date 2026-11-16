@@ -67,6 +67,76 @@ pub fn studio_program_commands(
       )
     }
   }
+  // ── 补全键盘（H3）────────────────────────────────────────
+  // 弹层展开时，方向键/Enter/Tab 属于补全——必须排在整表最前
+  //（含查找组的 Enter/Esc 之前）：弹层展开 = 用户正在敲词，这是当下
+  // 唯一有意义的动作。Esc 关弹层的原绑定在表后段，互斥场景不抢。
+  let completion_active = model.code_ui.completion_open
+  bind(
+    "ArrowDown",
+    false,
+    "app.code.completion.next",
+    Activate,
+    completion_active,
+    CodeUiOp(@code.CompletionMove(1)),
+  )
+  bind(
+    "ArrowUp",
+    false,
+    "app.code.completion.prev",
+    Activate,
+    completion_active,
+    CodeUiOp(@code.CompletionMove(-1)),
+  )
+  bind(
+    "Tab",
+    false,
+    "app.code.completion.accept",
+    Activate,
+    completion_active,
+    CompletionAcceptSelected,
+  )
+  bind(
+    "Enter",
+    false,
+    "app.code.completion.accept",
+    Submit,
+    completion_active,
+    CompletionAcceptSelected,
+  )
+  // ── 文件内查找/替换（H2）────────────────────────────────────
+  // 绑定必须排在整表**最前**：`find_shortcut` 按序首中——查找态下
+  // Enter（下一个命中）要压过全局「运行」（同键 Enter）、Esc（关闭查找）
+  // 要压过积木值取消/补全收起（同为 Escape）。⌘F 只在代码工作区启用；
+  // AI 会话搜索的 ⌘F 只在 PsAi 启用，两者互斥不冲突。
+  let find_enabled = model.workspace is WsCode
+  let find_active = find_enabled && model.code_ui.find_open
+  bind("f", false, "app.code.find", Activate, find_enabled, FindOpen)
+  bind("g", false, "app.code.find.next", Activate, find_active, FindNext)
+  bind("g", true, "app.code.find.prev", Activate, find_active, FindPrev)
+  bind("Enter", false, "app.code.find.next", Submit, find_active, FindNext)
+  bind("Escape", false, "app.code.find.close", Cancel, find_active, FindClose)
+  // ⌘/ 行注释切换（H4）：只在代码工作区启用。
+  bind(
+    "/",
+    false,
+    "app.code.comment.toggle",
+    Activate,
+    find_enabled,
+    ToggleLineComment,
+  )
+  // ⌘⇧F 规范化（H8）：把当前 handler 草稿按 IR 规范渲染（丢弃手改——
+  // 这就是「格式化」在投影语义下的诚实形态：IR 是唯一事实源）。
+  // 只在 DSL 外观启用：MoonBit 外观是只读投影，格式化走外部 moon fmt
+  //（native），Web 如实不可用。
+  bind(
+    "f",
+    true,
+    "app.command.code.restore",
+    Activate,
+    find_enabled && model.code_appearance is AppDsl,
+    RestoreCodeDraft,
+  )
   let has_selection = model.selected_control != ""
   bind("s", false, "app.command.file.save", Submit, true, SaveRequested)
   bind("o", false, "app.command.file.open", Activate, true, OpenRequested)

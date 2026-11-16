@@ -14,9 +14,12 @@ MoUI Studio 是一个**中英双语的可视化编程环境**：同一份程序�
 git clone https://github.com/wzzc-dev/moui_studio.git
 cd moui_studio
 moon build web_wasm --target wasm-gc
-# ES module 不能用 file:// 打开，需要起一个静态服务：
-python3 -m http.server 8766 --directory web_wasm
-# 浏览器打开 http://127.0.0.1:8766 即见 IDE
+# ES module 不能用 file:// 打开，需要起一个静态服务。
+# **从仓库根目录起服务**：页面要按相对路径去取仓库根下的两样东西——
+# `.mooncakes/`（Web 运行时）与 `_build/`（wasm 产物）；只把 web_wasm
+# 当根的话这两条路径全是 404，页面会一直停在加载失败。
+python3 -m http.server 8766
+# 浏览器打开 http://127.0.0.1:8766/web_wasm/ 即见 IDE
 ```
 
 `web_wasm/index.html` 会自己探测 `_build/` 下的 wasm 产物，debug 与
@@ -43,6 +46,10 @@ macOS 原生入口：`moon run macos_skia --target native`
 │ 运行审计 │ Console                            warn 0 · err 0  │
 └───────────────────────────────────────────────────────────────┘
 ```
+
+- **岛屿式布局**：左栏 / 中心工作区 / 右栏是三块**圆角内容岛**，岛与岛之间
+  留缝、窗口底色从缝里透出来（列间 sash 拖拽照旧可用）；中心列下限 400，
+  底栏页签行在最窄中心列下也装得下。
 
 - 切语言：顶栏 `English` / `中文`（代码与界面一起切换：`如果…则…结束` ↔ `if…then…end`）
 - 换模板：空舞台按钮（问候 / 点名册 / 空白程序）或 `⌘K` 命令面板
@@ -89,11 +96,15 @@ macOS 原生入口：`moon run macos_skia --target native`
   折叠条显示「Agent 待审计 N」，采纳/拒绝后卡片标记已应用/已拒绝；
   线程超过 3 条给「查看全部会话 →」直达 AI 历史；收成药丸后药丸本身显示
   `Agent 待审计 N`——收起状态下这是唯一的待办读数
+- AI 回复的 markdown 按**阅读级渲染**：段落按栏宽换行（不再单行截断）、
+  列表带 `•` / 序号标记、引用块带强调条、管道表格带表头底色与发丝线、
+  行内代码是胶囊芯片；代码块保留语言标签与**逐块复制**
 - AI 输入条工具行：锚点读数（底部居中 / 左下角 / 右下角 / 停靠 · Context 侧栏）
   + 切换锚点 / 停靠右栏 / 收起三个带名字的按钮（停靠态自动改显「浮出」）
 - AI 输入条：模式段 **修改 / 生成 / 解释 / 修复** 决定「发送」走哪条既有通道
-  （解释=本地确定性讲解、修复=草稿回到 IR 规范渲染、生成=清空后走同一条提案
-  校验链、修改=直接提案）——模式只改**入口路由**，不新增执行路径；右侧是发送
+  （解释=**本地确定性讲解**，由 IR 结构直接推导、不依赖模型凭据；修复=草稿 +
+  语法诊断走同一条提案校验链，产出**可审查的修复提案**；生成=清空后走同一条
+  提案校验链；修改=直接提案）——模式只改**入口路由**，不新增执行路径；右侧是发送
 - **空舞台**（三个工作区都收起）时输入框升格为 hero：加宽居中偏上，并列出三条
   示例指令；点击示例只把文字**填进输入框**，按不按发送由你决定
 - 运行：点「运行」，按钮真的能点；`提交数据` 会让程序**停下等你确认**。
@@ -137,8 +148,10 @@ macOS 原生入口：`moon run macos_skia --target native`
 { "provider": { "endpoint": "...", "model": "...", "api_key": "..." } }
 ```
 
-- Web 入口（浏览器）没有 HTTP 通道：AI 输入面显式降级为「需要 native 版本」
-  引导，不出假按钮。
+- Web 入口（浏览器）：AI 走 **fetch 直连**（`web_wasm/main.mbt` 的桥——
+  wasm 把请求交给 JS `fetch`，回执经导出函数送回）。跨域需要 provider
+  服务端返回 CORS 头，被拒/离线时如实报错；凭据在设置面板热填、只进会话
+  内存。**解释**是本地确定性讲解，不经网络、不读凭据，任何端都可用。
 - **新建示例项目 = 落盘本地文件夹**（空舞台按钮 / ⌘K 的模板与「新建」命令）：
   选一个空文件夹，Studio 写入 `moon.mod` + 可编译的 MoonBit 应用骨架
   （内嵌领域内核，`moon build` 即过）+ `.studio/program.json` IR 快照。
@@ -249,6 +262,9 @@ Try it in five minutes (Web, zero install):
 git clone https://github.com/wzzc-dev/moui_studio.git
 cd moui_studio
 moon build web_wasm --target wasm-gc
+# Serve the repo root (the page fetches .mooncakes/ and _build/ from it),
+# then open http://127.0.0.1:8766/web_wasm/
+python3 -m http.server 8766
 ```
 
 - Switch language from the top bar (`English` / `中文`); the DSL keywords
@@ -261,8 +277,12 @@ moon build web_wasm --target wasm-gc
   editing it (e.g. "make the button font bigger" — accepting the proposal
   rewrites `handlers.mbt` and the embedded IR right in that folder).
 - AI always uses a **real OpenAI-compatible provider** — there is no offline
-  fake model. Without a key the composer shows a connect hint; Web has no
-  HTTP channel, so its AI surface degrades to a "needs the native app" note.
+  fake model. Without a key the composer shows a connect hint. The Web build
+  reaches providers through a **JS fetch bridge** (`web_wasm/main.mbt`) —
+  cross-origin calls need the provider to send CORS headers; failures surface
+  honestly. Credentials live in session memory only (hot-edited in Settings).
+  **Explain** — a local deterministic walkthrough derived from the program IR —
+  works everywhere with no key at all.
 - Run: buttons really work, and `submit_data` **pauses the program until you
   confirm** — nothing is sent before you do.
 

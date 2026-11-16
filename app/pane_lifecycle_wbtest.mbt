@@ -52,7 +52,7 @@ test "hiding panes funnels into the empty stage with restore entries" {
     fail("live pane head missing")
   }
   if head.frame.origin.y >
-    @chrome.TOPBAR_HEIGHT + @chrome.PANEL_HEAD_HEIGHT + 1.0 {
+    @chrome.TOPBAR_HEIGHT + @chrome.PANEL_HEAD_HEIGHT + 1.0 + @chrome.ISLAND_GAP {
     fail(
       "live pane is pushed down by a restore strip: head y=" +
       head.frame.origin.y.to_string(),

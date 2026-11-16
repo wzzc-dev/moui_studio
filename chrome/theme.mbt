@@ -127,14 +127,16 @@ pub fn studio_stage_title_bar() -> @core.Color {
 }
 
 ///|
-/// 窗口根底色：与 studio_theme 的 palette.background 同源。宿主窗口不铺
-/// 主题底色（macOS 浅色系统给白底），根容器必须显式铺满，否则暗色文字
-/// 落在透出的白底上（2026-09-29 白字白底事故的窗口侧修复）。
+/// 窗口根底色：**岛屿式布局的「海面」**——比面板底（ide_panel）深半档，
+/// 从岛与岛之间的 sash 缝隙里透出来，让左栏/中心/右栏读作浮在底色上的
+/// 圆角岛。宿主窗口不铺主题底色（macOS 浅色系统给白底），根容器必须
+/// 显式铺满，否则暗色文字落在透出的白底上（2026-09-29 白字白底事故的
+/// 窗口侧修复）。
 pub fn studio_window_background() -> @core.Color {
   if ui_dark_ref.val {
     @core.Color::rgba(r=0.086, g=0.094, b=0.110)
   } else {
-    @core.Color::rgba(r=0.945, g=0.949, b=0.957)
+    @core.Color::rgba(r=0.914, g=0.918, b=0.929)
   }
 }
 
@@ -591,6 +593,27 @@ pub fn ide_ir_highlight() -> @core.Color {
 /// 与错误条/行号红点同色系。
 pub fn code_error_line_tint() -> @core.Color {
   @core.Color::rgba(r=0.937, g=0.325, b=0.313, a=0.16)
+}
+
+///|
+/// 当前行整行高亮：IDE 蓝（accent 同族）的低透明版——够感知、不抢词色。
+pub fn code_current_line_tint() -> @core.Color {
+  @core.Color::rgba(r=0.29, g=0.42, b=0.94, a=0.08)
+}
+
+///|
+/// 光标词出现次数高亮：比当前行深一档（它标的是「这个词的所有位置」，
+/// 与当前行同时出现时要有层次）。
+pub fn code_occurrence_tint() -> @core.Color {
+  @core.Color::rgba(r=0.29, g=0.42, b=0.94, a=0.18)
+}
+
+///|
+/// 缩进参考线（run 管线近似）：缩进单元的极淡底色。run 画不出竖线，
+/// 块状明暗是当前架构下的近似——奇数单元着色、偶数单元留白，读作
+/// 「层级台阶」。
+pub fn code_indent_guide_tint() -> @core.Color {
+  @core.Color::rgba(r=0.5, g=0.52, b=0.58, a=0.10)
 }
 
 ///|
